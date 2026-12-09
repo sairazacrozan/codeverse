@@ -1,6 +1,7 @@
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowUpRight,
   GitBranch,
   Network,
@@ -10,25 +11,10 @@ import {
   ShieldCheck,
   ChevronRight,
 } from "lucide-react";
-
-function GithubIcon({ size = 21 }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" />
-      <path d="M9 18c-4.51 2-5-2-7-2" />
-    </svg>
-  );
-}
+import { GithubIcon } from "./components/GithubIcon";
+import { RepoDashboard } from "./components/RepoDashboard";
+import { analyzeGitHubRepository } from "./services/githubApi";
+import { parseGitHubRepoUrl } from "./utils/githubUrl";
 
 const features = [
   {
@@ -56,22 +42,100 @@ const features = [
 
 function App() {
   const [repoUrl, setRepoUrl] = useState("");
+  const [formError, setFormError] = useState("");
+  const [targetRepo, setTargetRepo] = useState(null);
+  const [analysisState, setAnalysisState] = useState({
+    status: "idle",
+    data: null,
+    error: null,
+  });
+  const abortControllerRef = useRef(null);
+
+  const runAnalysis = async (owner, repo) => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setTargetRepo({ owner, repo });
+    setAnalysisState({ status: "loading", data: null, error: null });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+
+    try {
+      const result = await analyzeGitHubRepository(owner, repo, {
+        signal: controller.signal,
+      });
+
+      if (controller.signal.aborted) return;
+      setAnalysisState({ status: "success", data: result, error: null });
+    } catch (error) {
+      if (error?.name === "AbortError" || controller.signal.aborted) return;
+      setAnalysisState({ status: "error", data: null, error });
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
 
   const handleAnalyze = (e) => {
     e.preventDefault();
 
-    if (!repoUrl.trim()) {
-      alert("Please enter a GitHub repository URL.");
+    const parsed = parseGitHubRepoUrl(repoUrl);
+    if (!parsed.valid) {
+      setFormError(parsed.error);
       return;
     }
 
-    if (!repoUrl.includes("github.com")) {
-      alert("Please enter a valid GitHub repository URL.");
-      return;
-    }
-
-    alert("Repository input received! Analysis will be implemented next.");
+    setFormError("");
+    setRepoUrl(parsed.normalizedUrl);
+    runAnalysis(parsed.owner, parsed.repo);
   };
+
+  const handleDashboardAnalyze = (nextUrl) => {
+    const parsed = parseGitHubRepoUrl(nextUrl);
+    if (!parsed.valid) {
+      return parsed;
+    }
+
+    setFormError("");
+    setRepoUrl(parsed.normalizedUrl);
+    runAnalysis(parsed.owner, parsed.repo);
+    return parsed;
+  };
+
+  const handleBackToLanding = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    setTargetRepo(null);
+    setAnalysisState({ status: "idle", data: null, error: null });
+    setFormError("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  if (targetRepo) {
+    return (
+      <main>
+        <RepoDashboard
+          key={`${targetRepo.owner}/${targetRepo.repo}`}
+          targetRepo={targetRepo}
+          status={analysisState.status}
+          data={analysisState.data}
+          error={analysisState.error}
+          onRetry={() => runAnalysis(targetRepo.owner, targetRepo.repo)}
+          onBack={handleBackToLanding}
+          onAnalyzeNewUrl={handleDashboardAnalyze}
+        />
+      </main>
+    );
+  }
 
   return (
     <main>
@@ -118,19 +182,34 @@ function App() {
             code like never before.
           </p>
 
-          <form className="repo-form" onSubmit={handleAnalyze}>
+          <form
+            className={`repo-form${formError ? " has-error" : ""}`}
+            onSubmit={handleAnalyze}
+            noValidate
+          >
             <GithubIcon size={21} />
             <input
-              type="url"
+              type="text"
               placeholder="https://github.com/username/repository"
               value={repoUrl}
-              onChange={(e) => setRepoUrl(e.target.value)}
+              onChange={(e) => {
+                setRepoUrl(e.target.value);
+                if (formError) setFormError("");
+              }}
               aria-label="GitHub repository URL"
+              aria-invalid={Boolean(formError)}
             />
             <button type="submit">
               Explore repository <ArrowUpRight size={17} />
             </button>
           </form>
+
+          {formError && (
+            <div className="form-error" role="alert">
+              <AlertCircle size={15} />
+              <span>{formError}</span>
+            </div>
+          )}
 
           <div className="hero-note">
             <ShieldCheck size={15} />

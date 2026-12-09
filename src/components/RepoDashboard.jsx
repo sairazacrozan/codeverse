@@ -17,6 +17,7 @@ import {
   Lock,
   Network,
   RefreshCw,
+  Sparkles,
   Star,
 } from "lucide-react";
 import { GithubIcon } from "./GithubIcon";
@@ -166,6 +167,9 @@ export function RepoDashboard({
   const [quickError, setQuickError] = useState("");
   const [maxFiles, setMaxFiles] = useState(DEFAULT_MAX_FILES);
   const [viewerFile, setViewerFile] = useState(null);
+  const [workspaceViewMode, setWorkspaceViewMode] = useState("2d");
+  const [pendingAiRequest, setPendingAiRequest] = useState(null);
+  const [aiFocusFilePath, setAiFocusFilePath] = useState(null);
   const [depState, setDepState] = useState({
     status: "idle",
     progress: null,
@@ -191,6 +195,23 @@ export function RepoDashboard({
         ? explicitSize
         : (fileSizeByPath.get(filePath) ?? null);
     setViewerFile({ path: filePath, size: knownSize });
+    setAiFocusFilePath(filePath);
+  };
+
+  const handleExplainWithAI = (filePath) => {
+    if (!filePath) return;
+    setAiFocusFilePath(filePath);
+    setWorkspaceViewMode("ai");
+    setPendingAiRequest({
+      id: `${Date.now()}-${filePath}`,
+      question: `Explain ${filePath} in detail, including its functions, classes, imports, and role in this repository.`,
+      action: "explain",
+      filePath,
+    });
+    const el = document.getElementById("architecture-workspace");
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   };
 
   useEffect(() => {
@@ -239,6 +260,7 @@ export function RepoDashboard({
       });
 
       if (controller.signal.aborted) return;
+      setWorkspaceViewMode("2d");
       setDepState({
         status: "success",
         progress: null,
@@ -446,6 +468,20 @@ export function RepoDashboard({
                         : "Analyze Dependencies"}
                   </button>
                 )}
+                {!data.isEmpty && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      setWorkspaceViewMode("ai");
+                      const el = document.getElementById("architecture-workspace");
+                      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }}
+                  >
+                    <Sparkles size={15} />
+                    AI Assistant
+                  </button>
+                )}
                 <a
                   href={repo.htmlUrl}
                   target="_blank"
@@ -562,17 +598,24 @@ export function RepoDashboard({
                 onOpenFile={handleOpenFile}
               />
 
-              {depState.status === "success" && depState.result?.nodes?.length > 0 && (
-                <ErrorBoundary
-                  title="Architecture Visualization Error"
-                  onReset={handleRunDependencyAnalysis}
-                >
-                  <ArchitectureWorkspace
-                    dependencyResult={depState.result}
-                    onOpenFile={handleOpenFile}
-                  />
-                </ErrorBoundary>
-              )}
+              <ErrorBoundary
+                title="Architecture & AI Workspace Error"
+                onReset={handleRunDependencyAnalysis}
+              >
+                <ArchitectureWorkspace
+                  repo={repo}
+                  treeItems={data.treeItems}
+                  dependencyResult={depState.status === "success" ? depState.result : null}
+                  viewMode={workspaceViewMode}
+                  onChangeViewMode={setWorkspaceViewMode}
+                  onOpenFile={handleOpenFile}
+                  onExplainWithAI={handleExplainWithAI}
+                  aiFocusFilePath={aiFocusFilePath}
+                  pendingPromptRequest={pendingAiRequest}
+                  onClearPendingPrompt={() => setPendingAiRequest(null)}
+                  onRunDependencyAnalysis={handleRunDependencyAnalysis}
+                />
+              </ErrorBoundary>
 
               <FileExplorer
                 nodes={treeData.nodes}
@@ -596,6 +639,7 @@ export function RepoDashboard({
                     onSelectFile={(nextPath) => handleOpenFile(nextPath)}
                     onClose={() => setViewerFile(null)}
                     onRunDependencyAnalysis={handleRunDependencyAnalysis}
+                    onExplainWithAI={handleExplainWithAI}
                   />
                 </ErrorBoundary>
               )}

@@ -1,0 +1,600 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  Bot,
+  Check,
+  Code2,
+  Copy,
+  FileCode2,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Trash2,
+  User,
+} from "lucide-react";
+import { MarkdownMessage } from "./MarkdownMessage";
+import { retrieveRepositoryContext } from "../services/aiContextService";
+import {
+  checkAssistantHealth,
+  sendAssistantRequest,
+} from "../services/aiAssistantService";
+
+const ASSISTANT_ACTIONS = [
+  { id: "qa", label: "Repository Q&A" },
+  { id: "explain", label: "Explain Code" },
+  { id: "review", label: "Code Review" },
+  { id: "refactor", label: "Refactoring" },
+  { id: "overview", label: "Repo Overview" },
+];
+
+const SUGGESTED_QUESTIONS = [
+  {
+    text: "Explain this repository's architecture.",
+    action: "overview",
+  },
+  {
+    text: "Where is the application's main entry point?",
+    action: "qa",
+  },
+  {
+    text: "Explain how dependencies are connected.",
+    action: "qa",
+  },
+  {
+    text: "Find potential bugs in this repository.",
+    action: "review",
+  },
+  {
+    text: "Which files are responsible for API communication?",
+    action: "qa",
+  },
+  {
+    text: "Explain the selected file.",
+    action: "explain",
+    requiresSelection: true,
+  },
+];
+
+export function AIAssistant({
+  repo,
+  treeItems,
+  dependencyResult = null,
+  selectedFilePath = null,
+  pendingPromptRequest = null,
+  onClearPendingPrompt,
+  onOpenFile,
+}) {
+  const [action, setAction] = useState("qa");
+  const [inputValue, setInputValue] = useState("");
+  const [messages, setMessages] = useState([]);
+  const [status, setStatus] = useState("idle"); // idle | loading | error
+  const [loadingStep, setLoadingStep] = useState("");
+  const [errorInfo, setErrorInfo] = useState(null);
+  const [copiedMsgId, setCopiedMsgId] = useState(null);
+  const [lastFailedRequest, setLastFailedRequest] = useState(null);
+  const [health, setHealth] = useState({
+    checked: false,
+    reachable: false,
+    providerConfigured: false,
+    provider: null,
+    model: null,
+  });
+
+  const abortRef = useRef(null);
+  const threadEndRef = useRef(null);
+  const messagesRef = useRef(messages);
+  const handledPromptIdRef = useRef(null);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  const refreshHealth = useCallback(async () => {
+    try {
+      const h = await checkAssistantHealth();
+      setHealth({ checked: true, ...h });
+    } catch {
+      setHealth({
+        checked: true,
+        reachable: false,
+        providerConfigured: false,
+        provider: null,
+        model: null,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    checkAssistantHealth()
+      .then((h) => {
+        if (!cancelled) {
+          setHealth({ checked: true, ...h });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHealth({
+            checked: true,
+            reachable: false,
+            providerConfigured: false,
+            provider: null,
+            model: null,
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (threadEndRef.current && typeof threadEndRef.current.scrollIntoView === "function") {
+      threadEndRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [messages.length, status]);
+
+  const submitQuestion = useCallback(
+    async (questionText, explicitAction = action, explicitFile = selectedFilePath) => {
+      const trimmed = (questionText || "").trim();
+      if (!trimmed || status === "loading") return;
+
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const userMsgId = `u-${Date.now()}`;
+      const historySnapshot = messagesRef.current
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .slice(-8)
+        .map((m) => ({ role: m.role, content: m.content }));
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: userMsgId,
+          role: "user",
+          content: trimmed,
+          action: explicitAction,
+        },
+      ]);
+      setInputValue("");
+      setStatus("loading");
+      setErrorInfo(null);
+      setLoadingStep("Retrieving relevant repository source files...");
+
+      try {
+        const { contextFiles, dependencySummary } = await retrieveRepositoryContext({
+          repo,
+          treeItems,
+          dependencyResult,
+          question: trimmed,
+          selectedFile: explicitFile,
+          action: explicitAction,
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted) return;
+
+        setLoadingStep(
+          `Generating grounded response (${contextFiles.length} file${
+            contextFiles.length === 1 ? "" : "s"
+          } retrieved)...`
+        );
+
+        const result = await sendAssistantRequest({
+          repository: repo,
+          action: explicitAction,
+          question: trimmed,
+          selectedFile: explicitFile,
+          contextFiles,
+          dependencySummary,
+          history: historySnapshot,
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted) return;
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: "assistant",
+            content: result.answer,
+            references: result.references || [],
+            retrievedFiles: result.retrieved_files || [],
+            action: result.action,
+            provider: result.provider,
+            model: result.model,
+          },
+        ]);
+        setStatus("idle");
+        setLoadingStep("");
+        setLastFailedRequest(null);
+      } catch (err) {
+        if (err?.name === "AbortError" || controller.signal.aborted) return;
+
+        setStatus("error");
+        setLoadingStep("");
+        setErrorInfo({
+          code: err?.code || "ASSISTANT_ERROR",
+          message: err?.message || "Failed to generate AI response.",
+        });
+        setLastFailedRequest({
+          question: trimmed,
+          action: explicitAction,
+          selectedFile: explicitFile,
+        });
+      }
+    },
+    [action, dependencyResult, repo, selectedFilePath, status, treeItems]
+  );
+
+  // Triggered externally from "Explain with AI" in CodeViewer or GraphNodeInspector
+  useEffect(() => {
+    if (!pendingPromptRequest) return;
+    const reqKey = pendingPromptRequest.id || pendingPromptRequest.question;
+    if (handledPromptIdRef.current === reqKey) return;
+    handledPromptIdRef.current = reqKey;
+
+    const { question, action: reqAction, filePath } = pendingPromptRequest;
+    Promise.resolve().then(() => {
+      setAction(reqAction || "explain");
+      submitQuestion(question, reqAction || "explain", filePath || selectedFilePath);
+      if (typeof onClearPendingPrompt === "function") {
+        onClearPendingPrompt();
+      }
+    });
+  }, [pendingPromptRequest, submitQuestion, selectedFilePath, onClearPendingPrompt]);
+
+  const handleCopyAnswer = async (msgId, content) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(msgId);
+      setTimeout(() => setCopiedMsgId(null), 1600);
+    } catch {
+      setCopiedMsgId(null);
+    }
+  };
+
+  const handleClearChat = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    setMessages([]);
+    setStatus("idle");
+    setErrorInfo(null);
+    setLastFailedRequest(null);
+  };
+
+  const handleRetry = () => {
+    if (!lastFailedRequest) return;
+    // Remove trailing user message before retrying to avoid duplicates
+    setMessages((prev) =>
+      prev.length > 0 && prev[prev.length - 1].role === "user"
+        ? prev.slice(0, -1)
+        : prev
+    );
+    submitQuestion(
+      lastFailedRequest.question,
+      lastFailedRequest.action,
+      lastFailedRequest.selectedFile
+    );
+  };
+
+  return (
+    <div className="ai-assistant-shell" aria-label="AI Code Assistant">
+      <div className="ai-assistant-topbar">
+        <div className="ai-topbar-left">
+          <div className="dependency-icon-box">
+            <Bot size={20} />
+          </div>
+          <div>
+            <span className="eyebrow">MILESTONE 7 · REPOSITORY-AWARE AI ASSISTANT</span>
+            <h3>Ask CODEVERSE AI about {repo.fullName}</h3>
+          </div>
+        </div>
+
+        <div className="ai-topbar-right">
+          {selectedFilePath && (
+            <span className="ai-selected-file-pill" title={selectedFilePath}>
+              <FileCode2 size={13} />
+              <span>{selectedFilePath}</span>
+            </span>
+          )}
+
+          <button
+            type="button"
+            className={`ai-health-pill ${
+              !health.checked
+                ? ""
+                : !health.reachable
+                  ? "is-offline"
+                  : health.providerConfigured
+                    ? "is-ready"
+                    : "is-unconfigured"
+            }`}
+            onClick={refreshHealth}
+            title="Click to re-check backend status"
+          >
+            <RefreshCw size={12} />
+            {!health.checked
+              ? "Checking backend..."
+              : !health.reachable
+                ? "Backend offline"
+                : health.providerConfigured
+                  ? `${health.provider} (${health.model})`
+                  : "API key not configured"}
+          </button>
+
+          {messages.length > 0 && (
+            <button
+              type="button"
+              className="explorer-action-btn ai-clear-btn"
+              onClick={handleClearChat}
+            >
+              <Trash2 size={13} />
+              Clear chat
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="ai-actions-bar" role="group" aria-label="Assistant mode">
+        {ASSISTANT_ACTIONS.map((mode) => (
+          <button
+            key={mode.id}
+            type="button"
+            className={`dep-filter-pill ${action === mode.id ? "is-active" : ""}`}
+            onClick={() => setAction(mode.id)}
+          >
+            {mode.label}
+          </button>
+        ))}
+      </div>
+
+      {health.checked && (!health.reachable || !health.providerConfigured) && (
+        <div className="ai-config-banner" role="status">
+          <KeyRound size={18} />
+          <div>
+            <strong>
+              {!health.reachable
+                ? "AI backend is not running"
+                : "Backend AI provider API key is not configured"}
+            </strong>
+            <p>
+              {!health.reachable ? (
+                <>
+                  Start the FastAPI service in <code>backend/</code> (<code>uvicorn app.main:app --port 8000</code>). No fake AI responses will be generated while offline.
+                </>
+              ) : (
+                <>
+                  Copy <code>backend/.env.example</code> to <code>backend/.env</code> and set{" "}
+                  <code>AI_API_KEY</code> (and optionally <code>AI_PROVIDER</code>). Keys stay strictly on the backend.
+                </>
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div className="ai-chat-thread">
+        {messages.length === 0 ? (
+          <div className="ai-empty-state">
+            <div className="ai-empty-badge">
+              <Sparkles size={18} />
+              <span>Grounded Repository Intelligence</span>
+            </div>
+            <h4>Ask questions, review code, or trace architecture</h4>
+            <p>
+              CODEVERSE retrieves relevant files with line numbers from{" "}
+              <code>{repo.fullName}</code> and grounds answers in actual repository source code
+              and AST dependency data.
+            </p>
+
+            <div className="ai-suggested-grid">
+              {SUGGESTED_QUESTIONS.map((item) => {
+                const disabled = item.requiresSelection && !selectedFilePath;
+                return (
+                  <button
+                    key={item.text}
+                    type="button"
+                    className="ai-suggestion-chip"
+                    disabled={disabled || status === "loading"}
+                    onClick={() => {
+                      const prompt =
+                        item.requiresSelection && selectedFilePath
+                          ? `Explain ${selectedFilePath} in detail, including its functions, classes, and dependencies.`
+                          : item.text;
+                      setAction(item.action);
+                      submitQuestion(prompt, item.action, selectedFilePath);
+                    }}
+                    title={
+                      disabled
+                        ? "Select a file in the graph or Code Viewer first"
+                        : item.text
+                    }
+                  >
+                    <span>{item.text}</span>
+                    {item.requiresSelection && selectedFilePath && (
+                      <small>{selectedFilePath}</small>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="ai-messages-list">
+            {messages.map((msg) => (
+              <article
+                key={msg.id}
+                className={`ai-message-card ${
+                  msg.role === "user" ? "is-user" : "is-assistant"
+                }`}
+              >
+                <div className="ai-message-header">
+                  <div className="ai-message-author">
+                    {msg.role === "user" ? <User size={14} /> : <Bot size={14} />}
+                    <strong>{msg.role === "user" ? "You" : "CODEVERSE AI"}</strong>
+                    {msg.action && (
+                      <span className="dep-kind-pill">{msg.action}</span>
+                    )}
+                    {msg.model && (
+                      <span className="ai-model-tag">{msg.model}</span>
+                    )}
+                  </div>
+
+                  {msg.role === "assistant" && (
+                    <button
+                      type="button"
+                      className="ai-copy-answer-btn"
+                      onClick={() => handleCopyAnswer(msg.id, msg.content)}
+                    >
+                      {copiedMsgId === msg.id ? <Check size={13} /> : <Copy size={13} />}
+                      {copiedMsgId === msg.id ? "Copied" : "Copy answer"}
+                    </button>
+                  )}
+                </div>
+
+                {msg.role === "user" ? (
+                  <p className="ai-user-text">{msg.content}</p>
+                ) : (
+                  <div className="ai-assistant-body">
+                    <MarkdownMessage content={msg.content} />
+
+                    {msg.references && msg.references.length > 0 && (
+                      <div className="ai-references-box">
+                        <h5>Source References</h5>
+                        <ul>
+                          {msg.references.map((ref, idx) => (
+                            <li key={`${ref.file_path}-${ref.line_range}-${idx}`}>
+                              <button
+                                type="button"
+                                className="dep-rel-link"
+                                onClick={() =>
+                                  typeof onOpenFile === "function" &&
+                                  onOpenFile(ref.file_path)
+                                }
+                              >
+                                <Code2 size={13} />
+                                <code>
+                                  {ref.file_path}:{ref.line_range}
+                                </code>
+                              </button>
+                              <span>{ref.reason}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {msg.retrievedFiles && msg.retrievedFiles.length > 0 && (
+                      <div className="ai-retrieved-strip">
+                        <span>Context retrieved ({msg.retrievedFiles.length}):</span>
+                        {msg.retrievedFiles.map((filePath) => (
+                          <button
+                            key={filePath}
+                            type="button"
+                            className="ai-retrieved-chip"
+                            onClick={() =>
+                              typeof onOpenFile === "function" &&
+                              onOpenFile(filePath)
+                            }
+                          >
+                            {filePath}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </article>
+            ))}
+
+            {status === "loading" && (
+              <div className="ai-loading-row" role="status" aria-live="polite">
+                <Loader2 size={16} className="spin-icon" />
+                <span>{loadingStep || "Generating answer..."}</span>
+              </div>
+            )}
+
+            {status === "error" && errorInfo && (
+              <div className="ai-error-box" role="alert">
+                {errorInfo.code === "API_KEY_NOT_CONFIGURED" ? (
+                  <AlertTriangle size={18} />
+                ) : (
+                  <AlertCircle size={18} />
+                )}
+                <div className="ai-error-content">
+                  <strong>
+                    {errorInfo.code === "API_KEY_NOT_CONFIGURED"
+                      ? "AI Provider Configuration Required"
+                      : "AI Request Failed"}
+                  </strong>
+                  <p>{errorInfo.message}</p>
+                </div>
+                {lastFailedRequest && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={handleRetry}
+                  >
+                    <RefreshCw size={14} />
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div ref={threadEndRef} />
+          </div>
+        )}
+      </div>
+
+      <form
+        className="ai-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submitQuestion(inputValue);
+        }}
+      >
+        <textarea
+          rows={2}
+          value={inputValue}
+          onChange={(e) => setInputValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              submitQuestion(inputValue);
+            }
+          }}
+          placeholder="Ask about this repository's architecture, bugs, refactoring, or selected file... (Enter to send, Shift+Enter for new line)"
+          aria-label="Ask CODEVERSE AI"
+          disabled={status === "loading"}
+        />
+        <button
+          type="submit"
+          className="btn-primary ai-send-btn"
+          disabled={!inputValue.trim() || status === "loading"}
+        >
+          {status === "loading" ? (
+            <Loader2 size={15} className="spin-icon" />
+          ) : (
+            <Send size={15} />
+          )}
+          Send
+        </button>
+      </form>
+    </div>
+  );
+}

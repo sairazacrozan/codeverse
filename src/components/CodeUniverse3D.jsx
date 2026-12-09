@@ -181,6 +181,7 @@ export function CodeUniverse3D({
   isActive = true,
   onSwitchTo2D,
   onOpenFile,
+  onExplainWithAI,
 }) {
   const [activeFilter, setActiveFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -566,6 +567,7 @@ export function CodeUniverse3D({
             effectiveSelectedId && focusNodeById(effectiveSelectedId)
           }
           onOpenFile={onOpenFile}
+          onExplainWithAI={onExplainWithAI}
         />
       </div>
     </div>

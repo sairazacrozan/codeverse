@@ -20,6 +20,7 @@ export function GraphNodeInspector({
   onClearSelection,
   onCenterSelected,
   onOpenFile,
+  onExplainWithAI,
 }) {
   const [mobileOpen, setMobileOpen] = useState(true);
 
@@ -110,15 +111,28 @@ export function GraphNodeInspector({
           )}
         </div>
 
-        {!isExternal && typeof onOpenFile === "function" && (
-          <button
-            type="button"
-            className="btn-primary inspector-open-code-btn"
-            onClick={() => onOpenFile(data.filePath, rawNode?.size ?? null)}
-          >
-            <Code2 size={14} />
-            Open in Code Viewer
-          </button>
+        {!isExternal && (typeof onOpenFile === "function" || typeof onExplainWithAI === "function") && (
+          <div className="inspector-primary-actions">
+            {typeof onOpenFile === "function" && (
+              <button
+                type="button"
+                className="btn-primary inspector-open-code-btn"
+                onClick={() => onOpenFile(data.filePath, rawNode?.size ?? null)}
+              >
+                <Code2 size={14} />
+                Open in Code Viewer
+              </button>
+            )}
+            {typeof onExplainWithAI === "function" && (
+              <button
+                type="button"
+                className="btn-secondary inspector-explain-ai-btn"
+                onClick={() => onExplainWithAI(data.filePath)}
+              >
+                Explain with AI
+              </button>
+            )}
+          </div>
         )}
 
         <div className="inspector-counts-grid">

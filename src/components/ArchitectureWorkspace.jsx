@@ -1,38 +1,53 @@
 import { lazy, Suspense, useState } from "react";
-import { Box, GitGraph, Loader2, Network } from "lucide-react";
+import { Bot, Box, GitGraph, Loader2, Network, Sparkles } from "lucide-react";
 import { ArchitectureGraph } from "./ArchitectureGraph";
+import { AIAssistant } from "./AIAssistant";
 import { ErrorBoundary } from "./ErrorBoundary";
 
 const CodeUniverse3D = lazy(() => import("./CodeUniverse3D"));
 
-export function ArchitectureWorkspace({ dependencyResult, onOpenFile }) {
-  const [viewMode, setViewMode] = useState("2d");
+export function ArchitectureWorkspace({
+  repo,
+  treeItems,
+  dependencyResult,
+  viewMode,
+  onChangeViewMode,
+  onOpenFile,
+  onExplainWithAI,
+  aiFocusFilePath = null,
+  pendingPromptRequest,
+  onClearPendingPrompt,
+  onRunDependencyAnalysis,
+}) {
   const [selectedNodeId, setSelectedNodeId] = useState(null);
-
-  if (!dependencyResult || (dependencyResult.nodes || []).length === 0) {
-    return null;
-  }
+  const hasGraph = Boolean(dependencyResult && (dependencyResult.nodes || []).length > 0);
+  const activeTab = !hasGraph && viewMode !== "ai" ? "ai" : viewMode;
 
   return (
     <section
+      id="architecture-workspace"
       className="arch-section"
-      aria-label="Architecture Visualization Workspace"
+      aria-label="Architecture and AI Workspace"
     >
       <div className="arch-mode-bar">
         <div className="arch-title-wrap">
           <div className="dependency-icon-box">
-            <Network size={20} />
+            {activeTab === "ai" ? <Bot size={20} /> : <Network size={20} />}
           </div>
           <div>
             <span className="eyebrow">
-              {viewMode === "3d"
-                ? "MILESTONE 5 · 3D CODE UNIVERSE"
-                : "MILESTONE 4 · INTERACTIVE ARCHITECTURE GRAPH"}
+              {activeTab === "ai"
+                ? "MILESTONE 7 · AI CODE ASSISTANT"
+                : activeTab === "3d"
+                  ? "MILESTONE 5 · 3D CODE UNIVERSE"
+                  : "MILESTONE 4 · INTERACTIVE ARCHITECTURE GRAPH"}
             </span>
             <h2>
-              {viewMode === "3d"
-                ? "3D Code Universe"
-                : "Dependency Graph Visualization"}
+              {activeTab === "ai"
+                ? "AI Code Assistant"
+                : activeTab === "3d"
+                  ? "3D Code Universe"
+                  : "Dependency Graph Visualization"}
             </h2>
           </div>
         </div>
@@ -42,30 +57,44 @@ export function ArchitectureWorkspace({ dependencyResult, onOpenFile }) {
           role="tablist"
           aria-label="Architecture visualization mode"
         >
+          {hasGraph && (
+            <>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "2d"}
+                className={`arch-view-tab ${activeTab === "2d" ? "is-active" : ""}`}
+                onClick={() => onChangeViewMode("2d")}
+              >
+                <GitGraph size={15} />
+                2D Architecture
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "3d"}
+                className={`arch-view-tab ${activeTab === "3d" ? "is-active" : ""}`}
+                onClick={() => onChangeViewMode("3d")}
+              >
+                <Box size={15} />
+                3D Universe
+              </button>
+            </>
+          )}
           <button
             type="button"
             role="tab"
-            aria-selected={viewMode === "2d"}
-            className={`arch-view-tab ${viewMode === "2d" ? "is-active" : ""}`}
-            onClick={() => setViewMode("2d")}
+            aria-selected={activeTab === "ai"}
+            className={`arch-view-tab ${activeTab === "ai" ? "is-active" : ""}`}
+            onClick={() => onChangeViewMode("ai")}
           >
-            <GitGraph size={15} />
-            2D Architecture
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === "3d"}
-            className={`arch-view-tab ${viewMode === "3d" ? "is-active" : ""}`}
-            onClick={() => setViewMode("3d")}
-          >
-            <Box size={15} />
-            3D Universe
+            <Sparkles size={15} />
+            AI Assistant
           </button>
         </div>
       </div>
 
-      {viewMode === "2d" ? (
+      {activeTab === "2d" && hasGraph && (
         <ErrorBoundary title="2D Architecture Graph Error">
           <ArchitectureGraph
             dependencyResult={dependencyResult}
@@ -73,12 +102,15 @@ export function ArchitectureWorkspace({ dependencyResult, onOpenFile }) {
             onSelectNodeId={setSelectedNodeId}
             embedded
             onOpenFile={onOpenFile}
+            onExplainWithAI={onExplainWithAI}
           />
         </ErrorBoundary>
-      ) : (
+      )}
+
+      {activeTab === "3d" && hasGraph && (
         <ErrorBoundary
           title="3D Code Universe Error"
-          onReset={() => setViewMode("2d")}
+          onReset={() => onChangeViewMode("2d")}
         >
           <Suspense
             fallback={
@@ -92,11 +124,27 @@ export function ArchitectureWorkspace({ dependencyResult, onOpenFile }) {
               dependencyResult={dependencyResult}
               selectedNodeId={selectedNodeId}
               onSelectNodeId={setSelectedNodeId}
-              isActive={viewMode === "3d"}
-              onSwitchTo2D={() => setViewMode("2d")}
+              isActive={activeTab === "3d"}
+              onSwitchTo2D={() => onChangeViewMode("2d")}
               onOpenFile={onOpenFile}
+              onExplainWithAI={onExplainWithAI}
             />
           </Suspense>
+        </ErrorBoundary>
+      )}
+
+      {activeTab === "ai" && (
+        <ErrorBoundary title="AI Assistant Error">
+          <AIAssistant
+            repo={repo}
+            treeItems={treeItems}
+            dependencyResult={dependencyResult}
+            selectedFilePath={selectedNodeId || aiFocusFilePath}
+            pendingPromptRequest={pendingPromptRequest}
+            onClearPendingPrompt={onClearPendingPrompt}
+            onOpenFile={onOpenFile}
+            onRunDependencyAnalysis={onRunDependencyAnalysis}
+          />
         </ErrorBoundary>
       )}
     </section>

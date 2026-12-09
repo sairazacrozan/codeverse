@@ -16,6 +16,7 @@ import {
   Package,
   RefreshCw,
   Search,
+  Sparkles,
   X,
 } from "lucide-react";
 import { FileIcon } from "./FileIcon";
@@ -43,6 +44,7 @@ export function CodeViewer({
   onSelectFile,
   onClose,
   onRunDependencyAnalysis,
+  onExplainWithAI,
 }) {
   const [reloadNonce, setReloadNonce] = useState(0);
   const requestKey = `${repo.owner}/${repo.name}@${repo.defaultBranch}:${filePath}#${reloadNonce}`;
@@ -537,10 +539,23 @@ export function CodeViewer({
 
               <div className="viewer-ai-hook">
                 <div className="viewer-ai-hook-top">
-                  <span>Future AI Deep Explain</span>
-                  <span className="viewer-hook-status">Backend Slot Ready</span>
+                  <span>AI Code Assistant</span>
+                  <span className="viewer-hook-status">Repository-Aware</span>
                 </div>
                 <p>{structuralExplanation.disclaimer}</p>
+                {typeof onExplainWithAI === "function" && (
+                  <button
+                    type="button"
+                    className="btn-primary viewer-explain-ai-btn"
+                    onClick={() => {
+                      onClose();
+                      onExplainWithAI(filePath);
+                    }}
+                  >
+                    <Sparkles size={14} />
+                    Explain with AI
+                  </button>
+                )}
               </div>
             </section>
 

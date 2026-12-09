@@ -15,6 +15,7 @@ export function ArchitectureWorkspace({
   onOpenFile,
   onExplainWithAI,
   aiFocusFilePath = null,
+  onClearAiFocusFile,
   pendingPromptRequest,
   onClearPendingPrompt,
   onRunDependencyAnalysis,
@@ -140,6 +141,12 @@ export function ArchitectureWorkspace({
             treeItems={treeItems}
             dependencyResult={dependencyResult}
             selectedFilePath={selectedNodeId || aiFocusFilePath}
+            onClearSelectedFile={() => {
+              setSelectedNodeId(null);
+              if (typeof onClearAiFocusFile === "function") {
+                onClearAiFocusFile();
+              }
+            }}
             pendingPromptRequest={pendingPromptRequest}
             onClearPendingPrompt={onClearPendingPrompt}
             onOpenFile={onOpenFile}

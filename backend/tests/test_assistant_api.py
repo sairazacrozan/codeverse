@@ -275,3 +275,54 @@ def test_gemini_error_categories_distinguished(monkeypatch, caplog):
 def test_gemini_provider_preserves_abstraction():
     provider = GeminiProvider(api_key="test-key", model="gemini-2.5-flash")
     assert provider.model == "gemini-2.5-flash"
+
+
+def test_http_422_returns_structured_validation_details_and_logs_safely(caplog):
+    secret = "AIzaSySecretKeyNeverLogged123456"
+    app = create_app(_make_settings(api_key=secret))
+    client = TestClient(app)
+
+    bad_payload = _sample_payload(question="   ")
+    bad_payload["repository"]["owner"] = "../invalid-owner"
+
+    with caplog.at_level(logging.WARNING):
+        resp = client.post("/api/assistant", json=bad_payload)
+
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["code"] == "VALIDATION_ERROR"
+    assert isinstance(body["detail"], str)
+    assert "Request validation failed" in body["detail"]
+    assert isinstance(body["errors"], list)
+    fields = {err["field"] for err in body["errors"]}
+    assert "question" in fields
+    assert "repository.owner" in fields
+    assert secret not in caplog.text
+    assert "../invalid-owner" not in caplog.text
+
+
+def test_oversized_question_and_history_return_structured_422():
+    app = create_app(_make_settings(api_key="sk-test-valid"))
+    client = TestClient(app)
+
+    oversized_question = "q" * 2001
+    resp_question = client.post(
+        "/api/assistant",
+        json=_sample_payload(question=oversized_question),
+    )
+    assert resp_question.status_code == 422
+    q_body = resp_question.json()
+    assert q_body["code"] == "VALIDATION_ERROR"
+    assert any(err["field"] == "question" for err in q_body["errors"])
+
+    oversized_history_turn = "x" * 4001
+    resp_history = client.post(
+        "/api/assistant",
+        json=_sample_payload(
+            history=[{"role": "assistant", "content": oversized_history_turn}]
+        ),
+    )
+    assert resp_history.status_code == 422
+    h_body = resp_history.json()
+    assert h_body["code"] == "VALIDATION_ERROR"
+    assert any(err["field"] == "history.0.content" for err in h_body["errors"])

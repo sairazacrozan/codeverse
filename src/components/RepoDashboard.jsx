@@ -611,6 +611,7 @@ export function RepoDashboard({
                   onOpenFile={handleOpenFile}
                   onExplainWithAI={handleExplainWithAI}
                   aiFocusFilePath={aiFocusFilePath}
+                  onClearAiFocusFile={() => setAiFocusFilePath(null)}
                   pendingPromptRequest={pendingAiRequest}
                   onClearPendingPrompt={() => setPendingAiRequest(null)}
                   onRunDependencyAnalysis={handleRunDependencyAnalysis}

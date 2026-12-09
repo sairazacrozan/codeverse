@@ -1,5 +1,6 @@
 import logging
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import re
@@ -72,6 +73,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.state.settings = app_settings
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(_request: Request, exc: RequestValidationError):
+        formatted_errors = []
+        for err in exc.errors()[:10]:
+            loc_parts = [str(part) for part in err.get("loc", ()) if part != "body"]
+            field_name = ".".join(loc_parts) if loc_parts else "request"
+            msg = str(err.get("msg") or "Invalid value.")
+            err_type = str(err.get("type") or "validation_error")
+            formatted_errors.append(
+                {
+                    "field": field_name,
+                    "message": msg,
+                    "type": err_type,
+                }
+            )
+
+        summary = "; ".join(f"{e['field']}: {e['message']}" for e in formatted_errors[:4])
+        detail = f"Request validation failed ({summary})." if summary else "Request validation failed."
+
+        logger.warning(
+            "Assistant request failed validation | status=422 error_count=%s fields=%s",
+            len(exc.errors()),
+            ",".join(e["field"] for e in formatted_errors),
+        )
+        return JSONResponse(
+            status_code=422,
+            content={
+                "code": "VALIDATION_ERROR",
+                "detail": detail,
+                "errors": formatted_errors,
+            },
+        )
 
     @app.get("/api/health")
     async def health_check():

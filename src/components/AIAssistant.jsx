@@ -7,6 +7,8 @@ import {
   Code2,
   Copy,
   FileCode2,
+  FolderGit2,
+  Info,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -14,11 +16,14 @@ import {
   Sparkles,
   Trash2,
   User,
+  X,
 } from "lucide-react";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { retrieveRepositoryContext } from "../services/aiContextService";
 import {
   checkAssistantHealth,
+  MAX_QUESTION_CHARS,
+  prepareHistoryForRequest,
   sendAssistantRequest,
 } from "../services/aiAssistantService";
 
@@ -63,6 +68,7 @@ export function AIAssistant({
   treeItems,
   dependencyResult = null,
   selectedFilePath = null,
+  onClearSelectedFile,
   pendingPromptRequest = null,
   onClearPendingPrompt,
   onOpenFile,
@@ -146,6 +152,21 @@ export function AIAssistant({
       const trimmed = (questionText || "").trim();
       if (!trimmed || status === "loading") return;
 
+      if (trimmed.length > MAX_QUESTION_CHARS) {
+        setStatus("error");
+        setErrorInfo({
+          code: "VALIDATION_ERROR",
+          message: `Question is ${trimmed.length} characters, exceeding the ${MAX_QUESTION_CHARS}-character limit.`,
+          validationErrors: [
+            {
+              field: "question",
+              message: `Must be at most ${MAX_QUESTION_CHARS} characters.`,
+            },
+          ],
+        });
+        return;
+      }
+
       if (abortRef.current) {
         abortRef.current.abort();
       }
@@ -153,10 +174,12 @@ export function AIAssistant({
       abortRef.current = controller;
 
       const userMsgId = `u-${Date.now()}`;
-      const historySnapshot = messagesRef.current
-        .filter((m) => m.role === "user" || m.role === "assistant")
-        .slice(-8)
-        .map((m) => ({ role: m.role, content: m.content }));
+      const historySnapshot = prepareHistoryForRequest(
+        messagesRef.current
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .slice(-8)
+          .map((m) => ({ role: m.role, content: m.content }))
+      );
 
       setMessages((prev) => [
         ...prev,
@@ -173,7 +196,12 @@ export function AIAssistant({
       setLoadingStep("Retrieving relevant repository source files...");
 
       try {
-        const { contextFiles, dependencySummary } = await retrieveRepositoryContext({
+        const {
+          contextFiles,
+          dependencySummary,
+          effectiveSelectedFile,
+          retrievalMeta,
+        } = await retrieveRepositoryContext({
           repo,
           treeItems,
           dependencyResult,
@@ -195,7 +223,7 @@ export function AIAssistant({
           repository: repo,
           action: explicitAction,
           question: trimmed,
-          selectedFile: explicitFile,
+          selectedFile: effectiveSelectedFile,
           contextFiles,
           dependencySummary,
           history: historySnapshot,
@@ -203,6 +231,13 @@ export function AIAssistant({
         });
 
         if (controller.signal.aborted) return;
+
+        let scopeNotice = null;
+        if (retrievalMeta?.scopeWarning) {
+          scopeNotice = retrievalMeta.scopeWarning;
+        } else if (retrievalMeta?.noRelevantMatches && contextFiles.length === 0) {
+          scopeNotice = `No matching files were found in ${repo.fullName} for this query, so unrelated repository files were not attached.`;
+        }
 
         setMessages((prev) => [
           ...prev,
@@ -215,6 +250,7 @@ export function AIAssistant({
             action: result.action,
             provider: result.provider,
             model: result.model,
+            scopeNotice,
           },
         ]);
         setStatus("idle");
@@ -228,6 +264,7 @@ export function AIAssistant({
         setErrorInfo({
           code: err?.code || "ASSISTANT_ERROR",
           message: err?.message || "Failed to generate AI response.",
+          validationErrors: Array.isArray(err?.validationErrors) ? err.validationErrors : [],
         });
         setLastFailedRequest({
           question: trimmed,
@@ -306,9 +343,20 @@ export function AIAssistant({
 
         <div className="ai-topbar-right">
           {selectedFilePath && (
-            <span className="ai-selected-file-pill" title={selectedFilePath}>
+            <span className="ai-selected-file-pill" title={`Selected context file: ${selectedFilePath}`}>
               <FileCode2 size={13} />
               <span>{selectedFilePath}</span>
+              {typeof onClearSelectedFile === "function" && (
+                <button
+                  type="button"
+                  className="ai-selected-file-clear"
+                  onClick={onClearSelectedFile}
+                  aria-label={`Clear selected file ${selectedFilePath}`}
+                  title="Clear selected file context"
+                >
+                  <X size={12} />
+                </button>
+              )}
             </span>
           )}
 
@@ -360,6 +408,28 @@ export function AIAssistant({
             {mode.label}
           </button>
         ))}
+      </div>
+
+      <div className="ai-context-indicator" role="status" aria-label="Active repository context">
+        <span className="ai-context-badge">
+          <FolderGit2 size={13} />
+          <span>
+            Repo context:{" "}
+            <strong>
+              {repo?.fullName || [repo?.owner, repo?.name].filter(Boolean).join("/") || "Unknown"}
+            </strong>{" "}
+            ({repo?.defaultBranch || "main"})
+          </span>
+        </span>
+        <span className="ai-context-meta">
+          {action === "overview"
+            ? "Prioritizing README.md, package.json, and entry points"
+            : selectedFilePath
+              ? action === "explain" || action === "review" || action === "refactor"
+                ? `Prioritizing ${selectedFilePath} for ${action}`
+                : `${selectedFilePath} only attached when referenced`
+              : "Searching analyzed repository tree"}
+        </span>
       </div>
 
       {health.checked && (!health.reachable || !health.providerConfigured) && (
@@ -470,6 +540,13 @@ export function AIAssistant({
                   <p className="ai-user-text">{msg.content}</p>
                 ) : (
                   <div className="ai-assistant-body">
+                    {msg.scopeNotice && (
+                      <div className="ai-scope-banner" role="note">
+                        <Info size={14} />
+                        <span>{msg.scopeNotice}</span>
+                      </div>
+                    )}
+
                     <MarkdownMessage content={msg.content} />
 
                     {msg.references && msg.references.length > 0 && (
@@ -539,9 +616,20 @@ export function AIAssistant({
                   <strong>
                     {errorInfo.code === "API_KEY_NOT_CONFIGURED"
                       ? "AI Provider Configuration Required"
-                      : "AI Request Failed"}
+                      : errorInfo.code === "VALIDATION_ERROR"
+                        ? "Request Validation Failed (HTTP 422)"
+                        : "AI Request Failed"}
                   </strong>
                   <p>{errorInfo.message}</p>
+                  {errorInfo.validationErrors && errorInfo.validationErrors.length > 0 && (
+                    <ul className="ai-validation-list">
+                      {errorInfo.validationErrors.slice(0, 5).map((item, idx) => (
+                        <li key={`${item.field}-${idx}`}>
+                          <code>{item.field}</code>: {item.message}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
                 {lastFailedRequest && (
                   <button
@@ -568,20 +656,30 @@ export function AIAssistant({
           submitQuestion(inputValue);
         }}
       >
-        <textarea
-          rows={2}
-          value={inputValue}
-          onChange={(e) => setInputValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              submitQuestion(inputValue);
-            }
-          }}
-          placeholder="Ask about this repository's architecture, bugs, refactoring, or selected file... (Enter to send, Shift+Enter for new line)"
-          aria-label="Ask CODEVERSE AI"
-          disabled={status === "loading"}
-        />
+        <div className="ai-composer-input-wrap">
+          <textarea
+            rows={2}
+            maxLength={MAX_QUESTION_CHARS}
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                submitQuestion(inputValue);
+              }
+            }}
+            placeholder="Ask about this repository's architecture, bugs, refactoring, or selected file... (Enter to send, Shift+Enter for new line)"
+            aria-label="Ask CODEVERSE AI"
+            disabled={status === "loading"}
+          />
+          <span
+            className={`ai-char-counter ${
+              inputValue.length > MAX_QUESTION_CHARS * 0.9 ? "is-near-limit" : ""
+            }`}
+          >
+            {inputValue.length}/{MAX_QUESTION_CHARS}
+          </span>
+        </div>
         <button
           type="submit"
           className="btn-primary ai-send-btn"

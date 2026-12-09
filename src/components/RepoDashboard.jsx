@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -15,12 +15,15 @@ import {
   Layers,
   Loader2,
   Lock,
+  Network,
   RefreshCw,
   Star,
 } from "lucide-react";
 import { GithubIcon } from "./GithubIcon";
 import { FileExplorer } from "./FileExplorer";
+import { DependencyDashboard } from "./DependencyDashboard";
 import { buildFileTree } from "../utils/fileTree";
+import { DEFAULT_MAX_FILES } from "../services/sourceFetcher";
 
 const LANGUAGE_BAR_COLORS = [
   "#8b5cf6",
@@ -157,6 +160,95 @@ export function RepoDashboard({
     `https://github.com/${targetRepo.owner}/${targetRepo.repo}`
   );
   const [quickError, setQuickError] = useState("");
+  const [maxFiles, setMaxFiles] = useState(DEFAULT_MAX_FILES);
+  const [depState, setDepState] = useState({
+    status: "idle",
+    progress: null,
+    result: null,
+    error: null,
+  });
+  const depAbortRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (depAbortRef.current) {
+        depAbortRef.current.abort();
+      }
+    };
+  }, []);
+
+  const handleRunDependencyAnalysis = async () => {
+    if (!data?.repository || data.isEmpty) return;
+
+    if (depAbortRef.current) {
+      depAbortRef.current.abort();
+    }
+
+    const controller = new AbortController();
+    depAbortRef.current = controller;
+
+    setDepState({
+      status: "loading",
+      progress: { phase: "selecting", completed: 0, total: 0, currentFile: "", failedCount: 0 },
+      result: null,
+      error: null,
+    });
+
+    const sectionEl = document.getElementById("dependency-engine");
+    if (sectionEl) {
+      sectionEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    try {
+      const { analyzeRepositoryDependencies } = await import(
+        "../services/dependencyAnalyzer"
+      );
+      const result = await analyzeRepositoryDependencies({
+        owner: data.repository.owner,
+        repo: data.repository.name,
+        branch: data.repository.defaultBranch,
+        treeItems: data.treeItems,
+        maxFiles,
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (!controller.signal.aborted) {
+            setDepState((prev) => ({ ...prev, progress }));
+          }
+        },
+      });
+
+      if (controller.signal.aborted) return;
+      setDepState({
+        status: "success",
+        progress: null,
+        result,
+        error: null,
+      });
+    } catch (err) {
+      if (err?.name === "AbortError" || controller.signal.aborted) {
+        setDepState((prev) => ({
+          status: prev.result ? "success" : "idle",
+          progress: null,
+          result: prev.result,
+          error: null,
+        }));
+        return;
+      }
+
+      setDepState({
+        status: "error",
+        progress: null,
+        result: null,
+        error: err?.message || "Failed to analyze repository dependencies.",
+      });
+    }
+  };
+
+  const handleCancelDependencyAnalysis = () => {
+    if (depAbortRef.current) {
+      depAbortRef.current.abort();
+    }
+  };
 
   const treeData = useMemo(() => {
     if (!data || data.isEmpty) {
@@ -318,11 +410,26 @@ export function RepoDashboard({
               </div>
 
               <div className="repo-header-actions">
+                {!data.isEmpty && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={handleRunDependencyAnalysis}
+                    disabled={depState.status === "loading"}
+                  >
+                    <Network size={15} />
+                    {depState.status === "loading"
+                      ? "Analyzing..."
+                      : depState.status === "success"
+                        ? "Re-analyze Dependencies"
+                        : "Analyze Dependencies"}
+                  </button>
+                )}
                 <a
                   href={repo.htmlUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="btn-primary"
+                  className="btn-secondary"
                 >
                   Open on GitHub
                   <ArrowUpRight size={15} />
@@ -419,12 +526,27 @@ export function RepoDashboard({
               </p>
             </section>
           ) : (
-            <FileExplorer
-              nodes={treeData.nodes}
-              totalFiles={treeData.totalFiles}
-              totalFolders={treeData.totalFolders}
-              defaultBranch={repo.defaultBranch}
-            />
+            <>
+              <DependencyDashboard
+                repo={repo}
+                treeItems={data.treeItems}
+                status={depState.status}
+                progress={depState.progress}
+                result={depState.result}
+                error={depState.error}
+                maxFiles={maxFiles}
+                onChangeMaxFiles={setMaxFiles}
+                onRunAnalysis={handleRunDependencyAnalysis}
+                onCancelAnalysis={handleCancelDependencyAnalysis}
+              />
+
+              <FileExplorer
+                nodes={treeData.nodes}
+                totalFiles={treeData.totalFiles}
+                totalFolders={treeData.totalFolders}
+                defaultBranch={repo.defaultBranch}
+              />
+            </>
           )}
         </div>
       )}

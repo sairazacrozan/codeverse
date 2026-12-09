@@ -5,4 +5,10 @@ import { defineConfig } from 'vite'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  optimizeDeps: {
+    include: ["@babel/parser", "@xyflow/react", "dagre"],
+  },
+  build: {
+    chunkSizeWarningLimit: 1100,
+  },
 })

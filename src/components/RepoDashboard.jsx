@@ -22,7 +22,10 @@ import {
 import { GithubIcon } from "./GithubIcon";
 import { FileExplorer } from "./FileExplorer";
 import { DependencyDashboard } from "./DependencyDashboard";
+import { ArchitectureGraph } from "./ArchitectureGraph";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { buildFileTree } from "../utils/fileTree";
+import { analyzeRepositoryDependencies } from "../services/dependencyAnalyzer";
 import { DEFAULT_MAX_FILES } from "../services/sourceFetcher";
 
 const LANGUAGE_BAR_COLORS = [
@@ -200,9 +203,6 @@ export function RepoDashboard({
     }
 
     try {
-      const { analyzeRepositoryDependencies } = await import(
-        "../services/dependencyAnalyzer"
-      );
       const result = await analyzeRepositoryDependencies({
         owner: data.repository.owner,
         repo: data.repository.name,
@@ -539,6 +539,15 @@ export function RepoDashboard({
                 onRunAnalysis={handleRunDependencyAnalysis}
                 onCancelAnalysis={handleCancelDependencyAnalysis}
               />
+
+              {depState.status === "success" && depState.result?.nodes?.length > 0 && (
+                <ErrorBoundary
+                  title="Architecture Graph Error"
+                  onReset={handleRunDependencyAnalysis}
+                >
+                  <ArchitectureGraph dependencyResult={depState.result} />
+                </ErrorBoundary>
+              )}
 
               <FileExplorer
                 nodes={treeData.nodes}

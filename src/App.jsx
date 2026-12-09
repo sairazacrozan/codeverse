@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { GithubIcon } from "./components/GithubIcon";
 import { RepoDashboard } from "./components/RepoDashboard";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { analyzeGitHubRepository } from "./services/githubApi";
 import { parseGitHubRepoUrl } from "./utils/githubUrl";
 
@@ -123,16 +124,21 @@ function App() {
   if (targetRepo) {
     return (
       <main>
-        <RepoDashboard
-          key={`${targetRepo.owner}/${targetRepo.repo}`}
-          targetRepo={targetRepo}
-          status={analysisState.status}
-          data={analysisState.data}
-          error={analysisState.error}
-          onRetry={() => runAnalysis(targetRepo.owner, targetRepo.repo)}
-          onBack={handleBackToLanding}
-          onAnalyzeNewUrl={handleDashboardAnalyze}
-        />
+        <ErrorBoundary
+          title="Repository Dashboard Error"
+          onReset={handleBackToLanding}
+        >
+          <RepoDashboard
+            key={`${targetRepo.owner}/${targetRepo.repo}`}
+            targetRepo={targetRepo}
+            status={analysisState.status}
+            data={analysisState.data}
+            error={analysisState.error}
+            onRetry={() => runAnalysis(targetRepo.owner, targetRepo.repo)}
+            onBack={handleBackToLanding}
+            onAnalyzeNewUrl={handleDashboardAnalyze}
+          />
+        </ErrorBoundary>
       </main>
     );
   }

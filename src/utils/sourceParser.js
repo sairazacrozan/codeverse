@@ -150,7 +150,8 @@ export function parseSourceCode(code, filePath) {
   const exportedClassSet = new Set();
   const exportedIdentifiers = new Set();
 
-  walkAst(ast.program, (node) => {
+  try {
+    walkAst(ast.program, (node) => {
     switch (node.type) {
       case "ImportDeclaration": {
         const specifier = node.source?.value;
@@ -338,7 +339,18 @@ export function parseSourceCode(code, filePath) {
       default:
         break;
     }
-  });
+    });
+  } catch (walkError) {
+    return {
+      ok: false,
+      parseError: walkError?.message || "Failed while walking AST",
+      imports: [],
+      functions: [],
+      classes: [],
+      exportedFunctions: [],
+      exportedClasses: [],
+    };
+  }
 
   // Cross-reference `function foo() {} export { foo };` and `export default foo;`
   for (const name of exportedIdentifiers) {

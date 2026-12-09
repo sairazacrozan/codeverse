@@ -5,7 +5,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 
 const CodeUniverse3D = lazy(() => import("./CodeUniverse3D"));
 
-export function ArchitectureWorkspace({ dependencyResult }) {
+export function ArchitectureWorkspace({ dependencyResult, onOpenFile }) {
   const [viewMode, setViewMode] = useState("2d");
   const [selectedNodeId, setSelectedNodeId] = useState(null);
 
@@ -72,6 +72,7 @@ export function ArchitectureWorkspace({ dependencyResult }) {
             selectedNodeId={selectedNodeId}
             onSelectNodeId={setSelectedNodeId}
             embedded
+            onOpenFile={onOpenFile}
           />
         </ErrorBoundary>
       ) : (
@@ -93,6 +94,7 @@ export function ArchitectureWorkspace({ dependencyResult }) {
               onSelectNodeId={setSelectedNodeId}
               isActive={viewMode === "3d"}
               onSwitchTo2D={() => setViewMode("2d")}
+              onOpenFile={onOpenFile}
             />
           </Suspense>
         </ErrorBoundary>

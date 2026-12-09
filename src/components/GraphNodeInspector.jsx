@@ -19,6 +19,7 @@ export function GraphNodeInspector({
   onSelectNode,
   onClearSelection,
   onCenterSelected,
+  onOpenFile,
 }) {
   const [mobileOpen, setMobileOpen] = useState(true);
 
@@ -108,6 +109,17 @@ export function GraphNodeInspector({
             </span>
           )}
         </div>
+
+        {!isExternal && typeof onOpenFile === "function" && (
+          <button
+            type="button"
+            className="btn-primary inspector-open-code-btn"
+            onClick={() => onOpenFile(data.filePath, rawNode?.size ?? null)}
+          >
+            <Code2 size={14} />
+            Open in Code Viewer
+          </button>
+        )}
 
         <div className="inspector-counts-grid">
           <div className="inspector-count-card">

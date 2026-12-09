@@ -23,6 +23,7 @@ function TreeNodeRow({
   selectedPath,
   onToggleFolder,
   onSelectNode,
+  onOpenFile,
 }) {
   const isFolder = node.type === "folder";
   const isExpanded = isFolder && expandedPaths.has(node.path);
@@ -45,6 +46,8 @@ function TreeNodeRow({
           onSelectNode(node);
           if (isFolder) {
             onToggleFolder(node.path);
+          } else if (node.type === "file" && typeof onOpenFile === "function") {
+            onOpenFile(node.path, node.size);
           }
         }}
         aria-expanded={isFolder ? isExpanded : undefined}
@@ -97,6 +100,7 @@ function TreeNodeRow({
               selectedPath={selectedPath}
               onToggleFolder={onToggleFolder}
               onSelectNode={onSelectNode}
+              onOpenFile={onOpenFile}
             />
           ))}
           {fileChildren.map((child) => (
@@ -108,6 +112,7 @@ function TreeNodeRow({
               selectedPath={selectedPath}
               onToggleFolder={onToggleFolder}
               onSelectNode={onSelectNode}
+              onOpenFile={onOpenFile}
             />
           ))}
         </div>
@@ -116,7 +121,13 @@ function TreeNodeRow({
   );
 }
 
-export function FileExplorer({ nodes, totalFiles, totalFolders, defaultBranch }) {
+export function FileExplorer({
+  nodes,
+  totalFiles,
+  totalFolders,
+  defaultBranch,
+  onOpenFile,
+}) {
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedPaths, setExpandedPaths] = useState(() => new Set());
   const [selectedNode, setSelectedNode] = useState(null);
@@ -273,6 +284,7 @@ export function FileExplorer({ nodes, totalFiles, totalFolders, defaultBranch })
                   selectedPath={selectedNode?.path ?? null}
                   onToggleFolder={handleToggleFolder}
                   onSelectNode={setSelectedNode}
+                  onOpenFile={onOpenFile}
                 />
               ))}
             </div>
@@ -293,6 +305,7 @@ export function FileExplorer({ nodes, totalFiles, totalFolders, defaultBranch })
                   selectedPath={selectedNode?.path ?? null}
                   onToggleFolder={handleToggleFolder}
                   onSelectNode={setSelectedNode}
+                  onOpenFile={onOpenFile}
                 />
               ))}
             </div>

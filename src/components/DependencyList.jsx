@@ -24,6 +24,7 @@ export function DependencyList({
   graph,
   selectedFileId,
   onSelectFile,
+  onOpenFile,
 }) {
   const [query, setQuery] = useState("");
   const [filterMode, setFilterMode] = useState("all");
@@ -215,6 +216,16 @@ export function DependencyList({
                   <span className="repo-badge">
                     {activeNode.analyzed ? "AST parsed" : "Referenced target"}
                   </span>
+                  {typeof onOpenFile === "function" && (
+                    <button
+                      type="button"
+                      className="btn-primary dep-view-code-btn"
+                      onClick={() => onOpenFile(activeNode.path, activeNode.size ?? null)}
+                    >
+                      <Code2 size={13} />
+                      View Source
+                    </button>
+                  )}
                 </div>
               </div>
 

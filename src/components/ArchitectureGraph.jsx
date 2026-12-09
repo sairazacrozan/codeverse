@@ -62,6 +62,7 @@ function ArchitectureGraphCanvas({
   controlledSelectedNodeId,
   onControlledSelectNodeId,
   embedded = false,
+  onOpenFile,
 }) {
   const { zoomIn, zoomOut, fitView, setCenter, getZoom } = useReactFlow();
 
@@ -641,6 +642,7 @@ function ArchitectureGraphCanvas({
           onCenterSelected={() =>
             effectiveSelectedId && centerNodeById(effectiveSelectedId)
           }
+          onOpenFile={onOpenFile}
         />
       </div>
     </WrapperTag>
@@ -652,6 +654,7 @@ export function ArchitectureGraph({
   selectedNodeId,
   onSelectNodeId,
   embedded = false,
+  onOpenFile,
 }) {
   return (
     <ReactFlowProvider>
@@ -660,6 +663,7 @@ export function ArchitectureGraph({
         controlledSelectedNodeId={selectedNodeId}
         onControlledSelectNodeId={onSelectNodeId}
         embedded={embedded}
+        onOpenFile={onOpenFile}
       />
     </ReactFlowProvider>
   );

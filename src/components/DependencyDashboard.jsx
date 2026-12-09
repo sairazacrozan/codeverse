@@ -29,6 +29,7 @@ export function DependencyDashboard({
   onChangeMaxFiles,
   onRunAnalysis,
   onCancelAnalysis,
+  onOpenFile,
 }) {
   const [selectedFileId, setSelectedFileId] = useState(null);
 
@@ -386,6 +387,7 @@ export function DependencyDashboard({
             graph={result}
             selectedFileId={selectedFileId}
             onSelectFile={setSelectedFileId}
+            onOpenFile={onOpenFile}
           />
         </div>
       )}

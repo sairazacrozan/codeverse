@@ -23,6 +23,7 @@ import { GithubIcon } from "./GithubIcon";
 import { FileExplorer } from "./FileExplorer";
 import { DependencyDashboard } from "./DependencyDashboard";
 import { ArchitectureWorkspace } from "./ArchitectureWorkspace";
+import { CodeViewer } from "./CodeViewer";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { buildFileTree } from "../utils/fileTree";
 import { analyzeRepositoryDependencies } from "../services/dependencyAnalyzer";
@@ -164,6 +165,7 @@ export function RepoDashboard({
   );
   const [quickError, setQuickError] = useState("");
   const [maxFiles, setMaxFiles] = useState(DEFAULT_MAX_FILES);
+  const [viewerFile, setViewerFile] = useState(null);
   const [depState, setDepState] = useState({
     status: "idle",
     progress: null,
@@ -171,6 +173,25 @@ export function RepoDashboard({
     error: null,
   });
   const depAbortRef = useRef(null);
+
+  const fileSizeByPath = useMemo(() => {
+    const map = new Map();
+    for (const item of data?.treeItems || []) {
+      if (item && item.type === "blob" && item.path && typeof item.size === "number") {
+        map.set(item.path, item.size);
+      }
+    }
+    return map;
+  }, [data?.treeItems]);
+
+  const handleOpenFile = (filePath, explicitSize = null) => {
+    if (!filePath) return;
+    const knownSize =
+      typeof explicitSize === "number"
+        ? explicitSize
+        : (fileSizeByPath.get(filePath) ?? null);
+    setViewerFile({ path: filePath, size: knownSize });
+  };
 
   useEffect(() => {
     return () => {
@@ -538,6 +559,7 @@ export function RepoDashboard({
                 onChangeMaxFiles={setMaxFiles}
                 onRunAnalysis={handleRunDependencyAnalysis}
                 onCancelAnalysis={handleCancelDependencyAnalysis}
+                onOpenFile={handleOpenFile}
               />
 
               {depState.status === "success" && depState.result?.nodes?.length > 0 && (
@@ -545,7 +567,10 @@ export function RepoDashboard({
                   title="Architecture Visualization Error"
                   onReset={handleRunDependencyAnalysis}
                 >
-                  <ArchitectureWorkspace dependencyResult={depState.result} />
+                  <ArchitectureWorkspace
+                    dependencyResult={depState.result}
+                    onOpenFile={handleOpenFile}
+                  />
                 </ErrorBoundary>
               )}
 
@@ -554,7 +579,26 @@ export function RepoDashboard({
                 totalFiles={treeData.totalFiles}
                 totalFolders={treeData.totalFolders}
                 defaultBranch={repo.defaultBranch}
+                onOpenFile={handleOpenFile}
               />
+
+              {viewerFile && (
+                <ErrorBoundary
+                  title="Code Viewer Error"
+                  onReset={() => setViewerFile(null)}
+                >
+                  <CodeViewer
+                    repo={repo}
+                    filePath={viewerFile.path}
+                    knownFileSize={viewerFile.size}
+                    dependencyResult={depState.result}
+                    dependencyStatus={depState.status}
+                    onSelectFile={(nextPath) => handleOpenFile(nextPath)}
+                    onClose={() => setViewerFile(null)}
+                    onRunDependencyAnalysis={handleRunDependencyAnalysis}
+                  />
+                </ErrorBoundary>
+              )}
             </>
           )}
         </div>

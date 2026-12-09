@@ -180,6 +180,7 @@ export function CodeUniverse3D({
   onSelectNodeId,
   isActive = true,
   onSwitchTo2D,
+  onOpenFile,
 }) {
   const [activeFilter, setActiveFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -564,6 +565,7 @@ export function CodeUniverse3D({
           onCenterSelected={() =>
             effectiveSelectedId && focusNodeById(effectiveSelectedId)
           }
+          onOpenFile={onOpenFile}
         />
       </div>
     </div>

@@ -11,11 +11,14 @@
   },
   "dependencies": {
     "@babel/parser": "^8.1.6",
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
     "@xyflow/react": "^13.0.3",
     "dagre": "^0.8.5",
     "lucide-react": "^1.87.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

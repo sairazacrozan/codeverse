@@ -57,7 +57,12 @@ function getNextHigherLimit(currentLimit) {
   return 0;
 }
 
-function ArchitectureGraphCanvas({ dependencyResult }) {
+function ArchitectureGraphCanvas({
+  dependencyResult,
+  controlledSelectedNodeId,
+  onControlledSelectNodeId,
+  embedded = false,
+}) {
   const { zoomIn, zoomOut, fitView, setCenter, getZoom } = useReactFlow();
 
   const [activeFilter, setActiveFilter] = useState("all");
@@ -68,8 +73,16 @@ function ArchitectureGraphCanvas({ dependencyResult }) {
   const [showMinimap, setShowMinimap] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
   const [isExpanded, setIsExpanded] = useState(false);
-  const [selectedNodeId, setSelectedNodeId] = useState(null);
+  const [localSelectedNodeId, setLocalSelectedNodeId] = useState(null);
   const [highlightCycles, setHighlightCycles] = useState(true);
+
+  const isControlled = typeof onControlledSelectNodeId === "function";
+  const selectedNodeId = isControlled
+    ? controlledSelectedNodeId
+    : localSelectedNodeId;
+  const setSelectedNodeId = isControlled
+    ? onControlledSelectNodeId
+    : setLocalSelectedNodeId;
 
   const rawGraph = useMemo(
     () =>
@@ -294,7 +307,7 @@ function ArchitectureGraphCanvas({ dependencyResult }) {
       setSelectedNodeId(nodeId);
       centerNodeById(nodeId);
     },
-    [centerNodeById]
+    [centerNodeById, setSelectedNodeId]
   );
 
   const handleResetLayout = useCallback(() => {
@@ -303,6 +316,10 @@ function ArchitectureGraphCanvas({ dependencyResult }) {
       fitView({ padding: 0.14, minZoom: 0.45, maxZoom: 1.15, duration: 300 });
     }, 30);
   }, [fitView, setNodes, styledNodes]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedNodeId(null);
+  }, [setSelectedNodeId]);
 
   const hasCycles = (dependencyResult?.circularDependencies || []).length > 0;
 
@@ -324,22 +341,26 @@ function ArchitectureGraphCanvas({ dependencyResult }) {
     );
   }
 
+  const WrapperTag = embedded ? "div" : "section";
+
   return (
-    <section
-      className={`arch-section ${isExpanded ? "is-expanded" : ""}`}
-      aria-label="Interactive Architecture Graph"
+    <WrapperTag
+      className={`${embedded ? "arch-embedded" : "arch-section"} ${isExpanded ? "is-expanded" : ""}`}
+      aria-label={embedded ? undefined : "Interactive Architecture Graph"}
     >
       <div className="arch-header-card">
         <div className="arch-header-top">
-          <div className="arch-title-wrap">
-            <div className="dependency-icon-box">
-              <Network size={20} />
+          {!embedded && (
+            <div className="arch-title-wrap">
+              <div className="dependency-icon-box">
+                <Network size={20} />
+              </div>
+              <div>
+                <span className="eyebrow">MILESTONE 4 · INTERACTIVE ARCHITECTURE GRAPH</span>
+                <h2>Dependency Graph Visualization</h2>
+              </div>
             </div>
-            <div>
-              <span className="eyebrow">MILESTONE 4 · INTERACTIVE ARCHITECTURE GRAPH</span>
-              <h2>Dependency Graph Visualization</h2>
-            </div>
-          </div>
+          )}
 
           <div className="arch-header-actions">
             <div className="arch-layout-toggle" role="group" aria-label="Layout direction">
@@ -552,7 +573,7 @@ function ArchitectureGraphCanvas({ dependencyResult }) {
               <button
                 type="button"
                 className="arch-clear-sel-btn"
-                onClick={() => setSelectedNodeId(null)}
+                onClick={handleClearSelection}
               >
                 Clear selection
               </button>
@@ -582,7 +603,7 @@ function ArchitectureGraphCanvas({ dependencyResult }) {
                 onNodesChange={onNodesChange}
                 onEdgesChange={onEdgesChange}
                 onNodeClick={(_, node) => setSelectedNodeId(node.id)}
-                onPaneClick={() => setSelectedNodeId(null)}
+                onPaneClick={handleClearSelection}
                 fitView
                 fitViewOptions={{ padding: 0.14, minZoom: 0.45, maxZoom: 1.15 }}
                 minZoom={0.35}
@@ -616,20 +637,30 @@ function ArchitectureGraphCanvas({ dependencyResult }) {
           selectedGraphNode={selectedGraphNode}
           visibleNodeIds={visibleNodeIds}
           onSelectNode={handleSelectAndCenter}
-          onClearSelection={() => setSelectedNodeId(null)}
+          onClearSelection={handleClearSelection}
           onCenterSelected={() =>
             effectiveSelectedId && centerNodeById(effectiveSelectedId)
           }
         />
       </div>
-    </section>
+    </WrapperTag>
   );
 }
 
-export function ArchitectureGraph({ dependencyResult }) {
+export function ArchitectureGraph({
+  dependencyResult,
+  selectedNodeId,
+  onSelectNodeId,
+  embedded = false,
+}) {
   return (
     <ReactFlowProvider>
-      <ArchitectureGraphCanvas dependencyResult={dependencyResult} />
+      <ArchitectureGraphCanvas
+        dependencyResult={dependencyResult}
+        controlledSelectedNodeId={selectedNodeId}
+        onControlledSelectNodeId={onSelectNodeId}
+        embedded={embedded}
+      />
     </ReactFlowProvider>
   );
 }

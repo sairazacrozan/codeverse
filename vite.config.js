@@ -6,9 +6,16 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   optimizeDeps: {
-    include: ["@babel/parser", "@xyflow/react", "dagre"],
+    include: [
+      "@babel/parser",
+      "@xyflow/react",
+      "dagre",
+      "three",
+      "@react-three/fiber",
+      "@react-three/drei",
+    ],
   },
   build: {
-    chunkSizeWarningLimit: 1100,
+    chunkSizeWarningLimit: 1200,
   },
 })

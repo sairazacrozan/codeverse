@@ -22,7 +22,7 @@ import {
 import { GithubIcon } from "./GithubIcon";
 import { FileExplorer } from "./FileExplorer";
 import { DependencyDashboard } from "./DependencyDashboard";
-import { ArchitectureGraph } from "./ArchitectureGraph";
+import { ArchitectureWorkspace } from "./ArchitectureWorkspace";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { buildFileTree } from "../utils/fileTree";
 import { analyzeRepositoryDependencies } from "../services/dependencyAnalyzer";
@@ -542,10 +542,10 @@ export function RepoDashboard({
 
               {depState.status === "success" && depState.result?.nodes?.length > 0 && (
                 <ErrorBoundary
-                  title="Architecture Graph Error"
+                  title="Architecture Visualization Error"
                   onReset={handleRunDependencyAnalysis}
                 >
-                  <ArchitectureGraph dependencyResult={depState.result} />
+                  <ArchitectureWorkspace dependencyResult={depState.result} />
                 </ErrorBoundary>
               )}
 

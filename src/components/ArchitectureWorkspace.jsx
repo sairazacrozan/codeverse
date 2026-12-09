@@ -3,7 +3,7 @@ import { Box, GitGraph, Loader2, Network } from "lucide-react";
 import { ArchitectureGraph } from "./ArchitectureGraph";
 import { ErrorBoundary } from "./ErrorBoundary";
 
-const CodeUniverse = lazy(() => import("./CodeUniverse"));
+const CodeUniverse3D = lazy(() => import("./CodeUniverse3D"));
 
 export function ArchitectureWorkspace({ dependencyResult }) {
   const [viewMode, setViewMode] = useState("2d");
@@ -87,7 +87,7 @@ export function ArchitectureWorkspace({ dependencyResult }) {
               </div>
             }
           >
-            <CodeUniverse
+            <CodeUniverse3D
               dependencyResult={dependencyResult}
               selectedNodeId={selectedNodeId}
               onSelectNodeId={setSelectedNodeId}

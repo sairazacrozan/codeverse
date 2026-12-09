@@ -192,11 +192,16 @@ export const UniverseNode = memo(function UniverseNode({
               isHovered ? "is-hovered" : ""
             }`}
           >
-            <span>{node.data.fileName}</span>
-            {(isHovered || isSelected) && (
-              <small>
-                ↓{node.data.incomingCount} · ↑{node.data.outgoingCount}
-              </small>
+            <div className="universe-label-top">
+              <span>{node.data.fileName}</span>
+              {(isHovered || isSelected) && (
+                <small>
+                  ↓{node.data.incomingCount} · ↑{node.data.outgoingCount}
+                </small>
+              )}
+            </div>
+            {isHovered && node.data.filePath && (
+              <div className="universe-label-path">{node.data.filePath}</div>
             )}
           </div>
         </Html>

@@ -3,7 +3,7 @@ import { buildArchitectureGraphData } from "./graphBuilder.js";
 export const FILE_TYPE_COLORS = {
   component: { color: "#a855f7", emissive: "#7c3aed" },
   utility: { color: "#38bdf8", emissive: "#0284c7" },
-  config: { color: "#818cf8", emissive: "#4f46e5" },
+  config: { color: "#34d399", emissive: "#059669" },
   style: { color: "#f472b6", emissive: "#db2777" },
   module: { color: "#6366f1", emissive: "#4338ca" },
   external: { color: "#2dd4bf", emissive: "#0d9488" },

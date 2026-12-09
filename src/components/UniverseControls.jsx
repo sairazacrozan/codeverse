@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 
 const NODE_LIMIT_OPTIONS = [
-  { value: 30, label: "30 nodes" },
   { value: 60, label: "60 nodes" },
   { value: 100, label: "100 nodes" },
   { value: 150, label: "150 nodes" },
@@ -24,7 +23,6 @@ const NODE_LIMIT_OPTIONS = [
 
 function getNextHigherLimit(currentLimit) {
   if (currentLimit === 0) return 0;
-  if (currentLimit < 60) return 60;
   if (currentLimit < 100) return 100;
   if (currentLimit < 150) return 150;
   if (currentLimit < 250) return 250;

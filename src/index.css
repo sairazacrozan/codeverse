@@ -3444,19 +3444,32 @@ footer>span {
 }
 
 .universe-node-label {
-  padding: 4px 9px;
+  padding: 5px 10px;
   border: 1px solid #a78bfa55;
   border-radius: 8px;
-  background: #0b0c16e6;
+  background: #0b0c16eb;
   color: #f8fafc;
   font-family: 'Space Grotesk', sans-serif;
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 6px 20px #00000080;
+}
+
+.universe-label-top {
+  display: flex;
   align-items: center;
   gap: 6px;
-  box-shadow: 0 6px 20px #00000080;
+}
+
+.universe-label-path {
+  color: #a5b4fc;
+  font-family: monospace;
+  font-size: 10px;
+  font-weight: 400;
 }
 
 .universe-node-label.is-selected {
@@ -3496,9 +3509,14 @@ footer>span {
   pointer-events: none;
 }
 
+.universe-hint-bar code {
+  color: #7dd3fc;
+}
+
 .dot-comp-3d { background: #a855f7; }
 .dot-util-3d { background: #38bdf8; }
-.dot-config-3d { background: #818cf8; }
+.dot-config-3d { background: #34d399; }
+.dot-style-3d { background: #f472b6; }
 .dot-ext-3d { background: #2dd4bf; }
 
 @media (max-width: 650px) {

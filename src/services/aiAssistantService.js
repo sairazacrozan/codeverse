@@ -10,6 +10,7 @@ export const MAX_CONTEXT_REASON_CHARS = 240;
 export const MAX_CONTEXT_FILES = 12;
 export const MAX_CONTEXT_FILE_CHARS = 20000;
 export const MAX_TOTAL_CONTEXT_CHARS = 70000;
+export const MAX_TARGET_CODE_CHARS = 50000;
 
 export function getAssistantBackendUrl() {
   const configured = import.meta.env?.VITE_AI_BACKEND_URL;
@@ -189,6 +190,46 @@ export async function checkAssistantHealth({ signal } = {}) {
   }
 }
 
+export function getRepoPathValidationError(filePath) {
+  if (typeof filePath !== "string") {
+    return "File path must be a string.";
+  }
+  if (!filePath || filePath.length > MAX_SELECTED_FILE_CHARS) {
+    return `File path must be between 1 and ${MAX_SELECTED_FILE_CHARS} characters.`;
+  }
+  if (filePath !== filePath.trim()) {
+    return "File path contains invalid surrounding whitespace characters.";
+  }
+  for (let i = 0; i < filePath.length; i += 1) {
+    const code = filePath.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      return "File path contains invalid control characters.";
+    }
+  }
+  if (filePath.includes("\\") || filePath.startsWith("/") || filePath.endsWith("/")) {
+    return "File path must be a relative POSIX path (e.g., src/utils/helper.js).";
+  }
+  if (/^[A-Za-z]:/.test(filePath)) {
+    return "Drive prefixes are not allowed in repository file paths.";
+  }
+  const segments = filePath.split("/");
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
+    return "Path traversal ('..' or '.') and empty path segments are not allowed.";
+  }
+  return null;
+}
+
+const EXPLICIT_TARGET_PATH_RE =
+  /(?:\b(?:target(?:\s+file)?(?:\s+path)?|file(?:\s+path)?)\s*[:=]\s*|\b(?:create|generate|add|write|make|update|modify|edit)\s+(?:a\s+|the\s+)?(?:new\s+)?(?:file|component|module|utility|hook|service|script|page)?\s*(?:at|named|called|in|path|:)?\s*)[`'"]?([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+)[`'"]?/i;
+
+export function extractExplicitTargetPathFromPrompt(prompt = "") {
+  if (typeof prompt !== "string" || !prompt.trim()) return null;
+  const match = EXPLICIT_TARGET_PATH_RE.exec(prompt);
+  if (!match || !match[1]) return null;
+  const candidate = match[1].trim();
+  return getRepoPathValidationError(candidate) ? null : candidate;
+}
+
 export async function sendAssistantRequest({
   repository,
   action,
@@ -281,4 +322,164 @@ export async function sendAssistantRequest({
   }
 
   return payload;
+}
+
+export async function requestCodeGeneration({
+  repository,
+  mode,
+  prompt,
+  targetFilePath = null,
+  originalCode = null,
+  contextFiles = [],
+  dependencySummary = null,
+  signal,
+}) {
+  if (mode !== "create" && mode !== "modify") {
+    throw new AssistantServiceError(
+      "VALIDATION_ERROR",
+      "Code generation mode must be 'create' or 'modify'."
+    );
+  }
+
+  const trimmedPrompt = typeof prompt === "string" ? prompt.trim() : "";
+  if (!trimmedPrompt) {
+    throw new AssistantServiceError(
+      "VALIDATION_ERROR",
+      "Code generation description cannot be empty.",
+      { validationErrors: [{ field: "prompt", message: "Prompt cannot be empty." }] }
+    );
+  }
+  if (trimmedPrompt.length > MAX_QUESTION_CHARS) {
+    throw new AssistantServiceError(
+      "VALIDATION_ERROR",
+      `Prompt is ${trimmedPrompt.length} characters, exceeding the ${MAX_QUESTION_CHARS}-character limit.`,
+      {
+        validationErrors: [
+          { field: "prompt", message: `Must be at most ${MAX_QUESTION_CHARS} characters.` },
+        ],
+      }
+    );
+  }
+
+  const normalizedTargetPath =
+    typeof targetFilePath === "string" && targetFilePath.trim()
+      ? targetFilePath.trim()
+      : null;
+
+  const explicitPromptPath =
+    !normalizedTargetPath && mode === "create"
+      ? extractExplicitTargetPathFromPrompt(trimmedPrompt)
+      : null;
+  const effectiveTargetPath = normalizedTargetPath || explicitPromptPath;
+
+  if (mode === "modify" && !effectiveTargetPath) {
+    throw new AssistantServiceError(
+      "INVALID_FILE_PATH",
+      "Select an existing repository file before proposing modifications."
+    );
+  }
+
+  if (effectiveTargetPath !== null) {
+    const pathErr = getRepoPathValidationError(effectiveTargetPath);
+    if (pathErr) {
+      throw new AssistantServiceError("INVALID_FILE_PATH", pathErr, {
+        validationErrors: [{ field: "target_file_path", message: pathErr }],
+      });
+    }
+  }
+
+  if (mode === "modify") {
+    if (typeof originalCode !== "string" || !originalCode.trim()) {
+      throw new AssistantServiceError(
+        "EMPTY_TARGET_FILE",
+        "Original source code is required to propose modifications to an existing file."
+      );
+    }
+    if (originalCode.length > MAX_TARGET_CODE_CHARS) {
+      throw new AssistantServiceError(
+        "OVERSIZED_TARGET_FILE",
+        `Target file (${originalCode.length.toLocaleString()} chars) exceeds the ${MAX_TARGET_CODE_CHARS.toLocaleString()}-character limit and cannot be safely modified without truncation.`
+      );
+    }
+  }
+
+  const baseUrl = getAssistantBackendUrl();
+  const safeContextFiles = sanitizeContextFilesForRequest(contextFiles);
+
+  let response;
+  try {
+    response = await fetch(`${baseUrl}/api/assistant/generate-code`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        repository: {
+          owner: String(repository?.owner || "").slice(0, 39),
+          name: String(repository?.name || "").slice(0, 100),
+          default_branch: String(repository?.defaultBranch || "main").slice(0, 150),
+          description: clampString(repository?.description || "", MAX_REPO_DESCRIPTION_CHARS),
+          primary_language: repository?.primaryLanguage
+            ? clampString(repository.primaryLanguage, MAX_PRIMARY_LANGUAGE_CHARS)
+            : null,
+        },
+        mode,
+        prompt: trimmedPrompt,
+        target_file_path: effectiveTargetPath,
+        original_code: mode === "modify" ? originalCode : null,
+        context_files: safeContextFiles,
+        dependency_summary: dependencySummary,
+      }),
+      signal,
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    throw new AssistantServiceError(
+      "BACKEND_UNREACHABLE",
+      `Could not connect to the CODEVERSE AI backend at ${baseUrl}. Make sure the FastAPI server is running.`
+    );
+  }
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const parsed = parseBackendErrorResponse(response.status, payload);
+    throw new AssistantServiceError(parsed.code, parsed.detail, {
+      status: response.status,
+      validationErrors: parsed.validationErrors,
+    });
+  }
+
+  if (
+    !payload ||
+    (payload.mode !== "create" && payload.mode !== "modify") ||
+    typeof payload.file_path !== "string" ||
+    getRepoPathValidationError(payload.file_path) ||
+    typeof payload.proposed_code !== "string" ||
+    !payload.proposed_code.trim()
+  ) {
+    throw new AssistantServiceError(
+      "PROVIDER_INVALID_OUTPUT",
+      "AI backend returned an incomplete or invalid code generation response."
+    );
+  }
+
+  if (effectiveTargetPath && payload.file_path !== effectiveTargetPath) {
+    throw new AssistantServiceError(
+      "PROVIDER_INVALID_OUTPUT",
+      `Generated file path "${payload.file_path}" does not match target "${effectiveTargetPath}".`
+    );
+  }
+
+  return {
+    ...payload,
+    file_path: effectiveTargetPath || payload.file_path,
+    review_only: true,
+    applied: false,
+  };
 }

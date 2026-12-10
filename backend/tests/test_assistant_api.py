@@ -326,3 +326,329 @@ def test_oversized_question_and_history_return_structured_422():
     h_body = resp_history.json()
     assert h_body["code"] == "VALIDATION_ERROR"
     assert any(err["field"] == "history.0.content" for err in h_body["errors"])
+
+
+def _sample_codegen_payload(**overrides):
+    base = {
+        "repository": {
+            "owner": "pmndrs",
+            "name": "zustand",
+            "default_branch": "main",
+            "description": "Bear necessities for state management in React",
+            "primary_language": "TypeScript",
+        },
+        "mode": "create",
+        "prompt": "Create a logger middleware helper.",
+        "target_file_path": "src/middleware/logger.ts",
+        "original_code": None,
+        "context_files": [
+            {
+                "path": "src/vanilla.ts",
+                "language": "TypeScript",
+                "start_line": 1,
+                "end_line": 5,
+                "content": "export const createStore = () => ({});",
+                "reason": "Core store implementation",
+            }
+        ],
+        "dependency_summary": {
+            "files_analyzed": 12,
+            "internal_dependencies": 8,
+            "external_packages": ["react"],
+            "top_imported_files": ["src/vanilla.ts"],
+            "circular_dependencies": [],
+            "selected_file_imports": [],
+            "selected_file_dependents": [],
+            "selected_file_symbols": ["createStore"],
+        },
+    }
+    base.update(overrides)
+    return base
+
+
+def test_generate_code_create_mode_and_no_disk_writes(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    class MockCreateProvider:
+        async def generate(self, **kwargs):
+            assert "<untrusted_repository_source>" in kwargs["user_prompt"]
+            assert callable(kwargs.get("response_parser"))
+            return {
+                "mode": "create",
+                "file_path": "src/middleware/logger.ts",
+                "proposed_code": "export const logger = (fn) => (set, get, api) => fn(set, get, api);\n",
+                "explanation": "Adds a typed logger middleware matching Zustand conventions.",
+                "references": [
+                    {
+                        "file_path": "src/vanilla.ts",
+                        "line_range": "L1",
+                        "reason": "Matches createStore conventions",
+                    },
+                    {
+                        "file_path": "src/invented.ts",
+                        "line_range": "L1-L5",
+                        "reason": "Should be filtered out",
+                    },
+                ],
+            }
+
+    monkeypatch.setattr(main_module, "create_provider", lambda _s: MockCreateProvider())
+    app = create_app(_make_settings(api_key="sk-codegen-test"))
+    client = TestClient(app)
+
+    resp = client.post("/api/assistant/generate-code", json=_sample_codegen_payload())
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["mode"] == "create"
+    assert body["file_path"] == "src/middleware/logger.ts"
+    assert body["original_code"] == ""
+    assert "export const logger" in body["proposed_code"]
+    assert body["review_only"] is True
+    assert body["applied"] is False
+    assert [r["file_path"] for r in body["references"]] == ["src/vanilla.ts"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_generate_code_modify_mode_preserves_original_and_requires_non_empty_original(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    original_src = "export const createStore = () => ({ count: 0 });\n"
+
+    class MockModifyProvider:
+        async def generate(self, **kwargs):
+            assert original_src.strip() in kwargs["user_prompt"]
+            return {
+                "mode": "modify",
+                "file_path": "src/vanilla.ts",
+                "proposed_code": "export const createStore = (init = 0) => ({ count: init });\n",
+                "explanation": "Adds configurable initial count parameter.",
+                "references": [
+                    {
+                        "file_path": "src/vanilla.ts",
+                        "line_range": "1",
+                        "reason": "Updated createStore signature",
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(main_module, "create_provider", lambda _s: MockModifyProvider())
+    app = create_app(_make_settings(api_key="sk-codegen-test"))
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/assistant/generate-code",
+        json=_sample_codegen_payload(
+            mode="modify",
+            prompt="Allow passing initial count.",
+            target_file_path="src/vanilla.ts",
+            original_code=original_src,
+        ),
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["mode"] == "modify"
+    assert body["file_path"] == "src/vanilla.ts"
+    assert body["original_code"] == original_src
+    assert "init = 0" in body["proposed_code"]
+    assert body["review_only"] is True
+    assert body["applied"] is False
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_generate_code_rejects_invalid_paths_missing_original_and_oversized_target():
+    app = create_app(_make_settings(api_key="sk-codegen-test"))
+    client = TestClient(app)
+
+    for bad_path in ["../secret.ts", "/etc/passwd", "src\\win.ts", "C:\\temp\\a.ts", "src//a.ts"]:
+        resp = client.post(
+            "/api/assistant/generate-code",
+            json=_sample_codegen_payload(target_file_path=bad_path),
+        )
+        assert resp.status_code == 422
+        assert resp.json()["code"] == "VALIDATION_ERROR"
+
+    # modify without original_code rejected
+    resp_missing_orig = client.post(
+        "/api/assistant/generate-code",
+        json=_sample_codegen_payload(mode="modify", target_file_path="src/vanilla.ts", original_code="   "),
+    )
+    assert resp_missing_orig.status_code == 422
+
+    # oversized original_code rejected cleanly instead of silently truncating
+    resp_oversized = client.post(
+        "/api/assistant/generate-code",
+        json=_sample_codegen_payload(
+            mode="modify",
+            target_file_path="src/vanilla.ts",
+            original_code="a" * 50001,
+        ),
+    )
+    assert resp_oversized.status_code == 422
+
+
+def test_generate_code_rejects_malformed_empty_and_unexpected_ai_outputs(monkeypatch):
+    bad_raw_texts = [
+        "",
+        "Here is your code without JSON",
+        '{"mode": "modify", "file_path": "src/vanilla.ts", "proposed_code": "x"}',  # mode mismatch
+        '{"mode": "create", "file_path": "", "proposed_code": "export const x = 1;"}',  # missing path
+        '{"mode": "create", "file_path": "../../evil.ts", "proposed_code": "export const x = 1;"}',  # traversal
+        '{"mode": "create", "file_path": "src/other.ts", "proposed_code": "export const x = 1;"}',  # unexpected path
+        '{"mode": "create", "file_path": "src/middleware/logger.ts", "proposed_code": "   "}',  # empty code
+    ]
+
+    for raw in bad_raw_texts:
+        _patch_gemini_http_response(
+            monkeypatch,
+            status_code=200,
+            json_body={"candidates": [{"content": {"parts": [{"text": raw}]}}]},
+        )
+        app = create_app(
+            Settings(
+                ai_provider="gemini",
+                ai_api_key="AIzaSyFakeKeyValue1234567890",
+                ai_model="gemini-2.5-flash",
+                ai_base_url="",
+                backend_host="127.0.0.1",
+                backend_port=8000,
+                allowed_origins=("http://localhost:5173",),
+                ai_timeout_seconds=30,
+            )
+        )
+        client = TestClient(app)
+        resp = client.post("/api/assistant/generate-code", json=_sample_codegen_payload())
+        assert resp.status_code == 502
+        assert resp.json()["code"] in {"PROVIDER_MALFORMED_RESPONSE", "PROVIDER_INVALID_OUTPUT"}
+
+
+def test_generate_code_handles_provider_errors_gracefully(monkeypatch):
+    for upstream_status, payload, expected_http, expected_code in [
+        (
+            429,
+            {"error": {"code": 429, "message": "Quota exceeded", "status": "RESOURCE_EXHAUSTED"}},
+            429,
+            "PROVIDER_RATE_LIMIT",
+        ),
+        (
+            503,
+            {"error": {"code": 503, "message": "Model unavailable", "status": "UNAVAILABLE"}},
+            503,
+            "PROVIDER_UNAVAILABLE",
+        ),
+    ]:
+        _patch_gemini_http_response(monkeypatch, status_code=upstream_status, json_body=payload)
+        app = create_app(
+            Settings(
+                ai_provider="gemini",
+                ai_api_key="AIzaSyFakeKeyValue1234567890",
+                ai_model="gemini-2.5-flash",
+                ai_base_url="",
+                backend_host="127.0.0.1",
+                backend_port=8000,
+                allowed_origins=("http://localhost:5173",),
+                ai_timeout_seconds=30,
+            )
+        )
+        client = TestClient(app)
+        resp = client.post("/api/assistant/generate-code", json=_sample_codegen_payload())
+        assert resp.status_code == expected_http
+        assert resp.json()["code"] == expected_code
+
+    class TimeoutClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(providers_module.httpx, "AsyncClient", TimeoutClient)
+    app = create_app(
+        Settings(
+            ai_provider="gemini",
+            ai_api_key="AIzaSyFakeKeyValue1234567890",
+            ai_model="gemini-2.5-flash",
+            ai_base_url="",
+            backend_host="127.0.0.1",
+            backend_port=8000,
+            allowed_origins=("http://localhost:5173",),
+            ai_timeout_seconds=30,
+        )
+    )
+    client = TestClient(app)
+    resp_timeout = client.post("/api/assistant/generate-code", json=_sample_codegen_payload())
+    assert resp_timeout.status_code == 504
+    assert resp_timeout.json()["code"] == "PROVIDER_TIMEOUT"
+
+
+def test_generate_code_rejects_examples_demo_prefix_mismatch_and_preserves_explicit_examples_path(
+    monkeypatch,
+):
+    captured_prompts = []
+
+    class CapturingMismatchProvider:
+        def __init__(self, returned_path: str):
+            self.returned_path = returned_path
+
+        async def generate(self, **kwargs):
+            captured_prompts.append((kwargs["system_prompt"], kwargs["user_prompt"]))
+            return {
+                "mode": "create",
+                "file_path": self.returned_path,
+                "proposed_code": "export function Button() { return <button />; }\n",
+                "explanation": "Adds Button component.",
+                "references": [],
+            }
+
+    app = create_app(_make_settings(api_key="sk-codegen-test"))
+    client = TestClient(app)
+
+    # 1. Explicit target_file_path="src/components/Button.jsx" + provider prefixed examples/demo/
+    monkeypatch.setattr(
+        main_module,
+        "create_provider",
+        lambda _s: CapturingMismatchProvider("examples/demo/src/components/Button.jsx"),
+    )
+    resp_mismatch = client.post(
+        "/api/assistant/generate-code",
+        json=_sample_codegen_payload(
+            prompt="Create a reusable button component.",
+            target_file_path="src/components/Button.jsx",
+        ),
+    )
+    assert resp_mismatch.status_code == 502
+    assert resp_mismatch.json()["code"] == "PROVIDER_INVALID_OUTPUT"
+    assert "examples/demo/src/components/Button.jsx" in resp_mismatch.json()["detail"]
+    sys_prompt, usr_prompt = captured_prompts[-1]
+    assert 'MUST set "file_path" to the exact string "src/components/Button.jsx"' in sys_prompt
+    assert "TARGET FILE PATH: src/components/Button.jsx" in usr_prompt
+
+    # 2. Target omitted from field, explicitly requested in prompt + provider prefixed examples/demo/
+    resp_prompt_mismatch = client.post(
+        "/api/assistant/generate-code",
+        json=_sample_codegen_payload(
+            prompt="Create src/components/Button.jsx with primary variant.",
+            target_file_path=None,
+        ),
+    )
+    assert resp_prompt_mismatch.status_code == 502
+    assert resp_prompt_mismatch.json()["code"] == "PROVIDER_INVALID_OUTPUT"
+    assert "src/components/Button.jsx" in resp_prompt_mismatch.json()["detail"]
+
+    # 3. Legitimate explicit path inside examples/ is preserved when returned accurately
+    resp_explicit_example = client.post(
+        "/api/assistant/generate-code",
+        json=_sample_codegen_payload(
+            prompt="Create a demo button component.",
+            target_file_path="examples/demo/src/components/Button.jsx",
+        ),
+    )
+    assert resp_explicit_example.status_code == 200
+    assert (
+        resp_explicit_example.json()["file_path"]
+        == "examples/demo/src/components/Button.jsx"
+    )

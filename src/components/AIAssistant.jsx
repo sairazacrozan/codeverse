@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -7,23 +7,34 @@ import {
   Code2,
   Copy,
   FileCode2,
+  FilePenLine,
+  FilePlus2,
   FolderGit2,
   Info,
   KeyRound,
   Loader2,
   RefreshCw,
   Send,
+  ShieldAlert,
   Sparkles,
   Trash2,
   User,
+  Wand2,
   X,
 } from "lucide-react";
 import { MarkdownMessage } from "./MarkdownMessage";
+import { CodeGenerationPreview } from "./CodeGenerationPreview";
 import { retrieveRepositoryContext } from "../services/aiContextService";
+import { fetchRepositoryFileContent } from "../services/fileViewerService";
 import {
+  AssistantServiceError,
   checkAssistantHealth,
+  extractExplicitTargetPathFromPrompt,
+  getRepoPathValidationError,
   MAX_QUESTION_CHARS,
+  MAX_TARGET_CODE_CHARS,
   prepareHistoryForRequest,
+  requestCodeGeneration,
   sendAssistantRequest,
 } from "../services/aiAssistantService";
 
@@ -33,6 +44,7 @@ const ASSISTANT_ACTIONS = [
   { id: "review", label: "Code Review" },
   { id: "refactor", label: "Refactoring" },
   { id: "overview", label: "Repo Overview" },
+  { id: "generate", label: "Code Gen" },
 ];
 
 const SUGGESTED_QUESTIONS = [
@@ -74,6 +86,8 @@ export function AIAssistant({
   onOpenFile,
 }) {
   const [action, setAction] = useState("qa");
+  const [codegenMode, setCodegenMode] = useState("create");
+  const [codegenTargetInput, setCodegenTargetInput] = useState("");
   const [inputValue, setInputValue] = useState("");
   const [messages, setMessages] = useState([]);
   const [status, setStatus] = useState("idle"); // idle | loading | error
@@ -91,8 +105,38 @@ export function AIAssistant({
 
   const abortRef = useRef(null);
   const threadEndRef = useRef(null);
+  const composerInputRef = useRef(null);
   const messagesRef = useRef(messages);
   const handledPromptIdRef = useRef(null);
+
+  const blobPaths = useMemo(
+    () =>
+      (treeItems || [])
+        .filter((item) => item && item.type === "blob" && item.path)
+        .map((item) => item.path)
+        .slice(0, 300),
+    [treeItems]
+  );
+
+  const fileSizeByPath = useMemo(() => {
+    const map = new Map();
+    for (const item of treeItems || []) {
+      if (item && item.type === "blob" && item.path && typeof item.size === "number") {
+        map.set(item.path, item.size);
+      }
+    }
+    return map;
+  }, [treeItems]);
+
+  const effectiveTargetInputPath =
+    codegenMode === "modify"
+      ? codegenTargetInput || selectedFilePath || ""
+      : codegenTargetInput;
+
+  const codegenPathValidationError =
+    action === "generate" && effectiveTargetInputPath.trim()
+      ? getRepoPathValidationError(effectiveTargetInputPath.trim())
+      : null;
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -148,7 +192,13 @@ export function AIAssistant({
   }, [messages.length, status]);
 
   const submitQuestion = useCallback(
-    async (questionText, explicitAction = action, explicitFile = selectedFilePath) => {
+    async (
+      questionText,
+      explicitAction = action,
+      explicitFile = selectedFilePath,
+      explicitCodegenMode = codegenMode,
+      explicitTargetPath = effectiveTargetInputPath
+    ) => {
       const trimmed = (questionText || "").trim();
       if (!trimmed || status === "loading") return;
 
@@ -165,6 +215,31 @@ export function AIAssistant({
           ],
         });
         return;
+      }
+
+      if (explicitAction === "generate") {
+        const cleanTarget = (explicitTargetPath || "").trim();
+        if (explicitCodegenMode === "modify" && !cleanTarget) {
+          setStatus("error");
+          setErrorInfo({
+            code: "INVALID_FILE_PATH",
+            message: "Select or enter an existing file path before proposing a modification.",
+            validationErrors: [{ field: "target_file_path", message: "Required for modify mode." }],
+          });
+          return;
+        }
+        if (cleanTarget) {
+          const pathErr = getRepoPathValidationError(cleanTarget);
+          if (pathErr) {
+            setStatus("error");
+            setErrorInfo({
+              code: "INVALID_FILE_PATH",
+              message: pathErr,
+              validationErrors: [{ field: "target_file_path", message: pathErr }],
+            });
+            return;
+          }
+        }
       }
 
       if (abortRef.current) {
@@ -187,15 +262,115 @@ export function AIAssistant({
           id: userMsgId,
           role: "user",
           content: trimmed,
-          action: explicitAction,
+          action:
+            explicitAction === "generate"
+              ? `generate (${explicitCodegenMode})`
+              : explicitAction,
         },
       ]);
       setInputValue("");
       setStatus("loading");
       setErrorInfo(null);
-      setLoadingStep("Retrieving relevant repository source files...");
+      setLoadingStep(
+        explicitAction === "generate"
+          ? "Fetching target file and repository context..."
+          : "Retrieving relevant repository source files..."
+      );
 
       try {
+        if (explicitAction === "generate") {
+          const rawTarget = (explicitTargetPath || "").trim();
+          const cleanTarget =
+            rawTarget ||
+            (explicitCodegenMode === "create"
+              ? extractExplicitTargetPathFromPrompt(trimmed)
+              : null);
+          let originalCode = null;
+
+          if (explicitCodegenMode === "modify") {
+            const knownSize = cleanTarget ? (fileSizeByPath.get(cleanTarget) ?? null) : null;
+            const fileData = await fetchRepositoryFileContent({
+              owner: repo.owner,
+              repo: repo.name,
+              branch: repo.defaultBranch,
+              filePath: cleanTarget,
+              knownSize,
+              maxFileSizeBytes: 512 * 1024,
+              signal: controller.signal,
+            });
+            if (controller.signal.aborted) return;
+
+            if (fileData.isEmpty || !fileData.content.trim()) {
+              throw new AssistantServiceError(
+                "EMPTY_TARGET_FILE",
+                `"${cleanTarget}" is empty and cannot be used as original source in modify mode.`
+              );
+            }
+            if (fileData.content.length > MAX_TARGET_CODE_CHARS) {
+              throw new AssistantServiceError(
+                "OVERSIZED_TARGET_FILE",
+                `"${cleanTarget}" (${fileData.content.length.toLocaleString()} chars) exceeds the ${MAX_TARGET_CODE_CHARS.toLocaleString()}-character limit for safe code generation and was not truncated.`
+              );
+            }
+            originalCode = fileData.content;
+          }
+
+          const { contextFiles, dependencySummary } = await retrieveRepositoryContext({
+            repo,
+            treeItems,
+            dependencyResult,
+            question: trimmed,
+            selectedFile: cleanTarget || explicitFile,
+            action: explicitCodegenMode === "modify" ? "refactor" : "qa",
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+
+          const filteredContext =
+            explicitCodegenMode === "modify" && cleanTarget
+              ? contextFiles.filter((f) => f.path !== cleanTarget)
+              : contextFiles;
+
+          setLoadingStep(
+            `Generating ${
+              explicitCodegenMode === "modify" ? "modification proposal" : "new file proposal"
+            } (${filteredContext.length} context file${
+              filteredContext.length === 1 ? "" : "s"
+            })...`
+          );
+
+          const result = await requestCodeGeneration({
+            repository: repo,
+            mode: explicitCodegenMode,
+            prompt: trimmed,
+            targetFilePath: cleanTarget,
+            originalCode,
+            contextFiles: filteredContext,
+            dependencySummary,
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `a-${Date.now()}`,
+              role: "assistant",
+              content: result.explanation,
+              codegenResult: result,
+              references: result.references || [],
+              retrievedFiles: result.retrieved_files || [],
+              action: `codegen · ${result.mode}`,
+              provider: result.provider,
+              model: result.model,
+            },
+          ]);
+          setStatus("idle");
+          setLoadingStep("");
+          setLastFailedRequest(null);
+          return;
+        }
+
         const {
           contextFiles,
           dependencySummary,
@@ -270,23 +445,58 @@ export function AIAssistant({
           question: trimmed,
           action: explicitAction,
           selectedFile: explicitFile,
+          codegenMode: explicitCodegenMode,
+          targetPath: explicitTargetPath,
         });
       }
     },
-    [action, dependencyResult, repo, selectedFilePath, status, treeItems]
+    [
+      action,
+      codegenMode,
+      dependencyResult,
+      effectiveTargetInputPath,
+      fileSizeByPath,
+      repo,
+      selectedFilePath,
+      status,
+      treeItems,
+    ]
   );
 
-  // Triggered externally from "Explain with AI" in CodeViewer or GraphNodeInspector
+  // Triggered externally from CodeViewer or GraphNodeInspector
   useEffect(() => {
     if (!pendingPromptRequest) return;
     const reqKey = pendingPromptRequest.id || pendingPromptRequest.question;
     if (handledPromptIdRef.current === reqKey) return;
     handledPromptIdRef.current = reqKey;
 
-    const { question, action: reqAction, filePath } = pendingPromptRequest;
+    const {
+      question,
+      action: reqAction,
+      mode: reqMode,
+      filePath,
+      autoSubmit = true,
+    } = pendingPromptRequest;
     Promise.resolve().then(() => {
-      setAction(reqAction || "explain");
-      submitQuestion(question, reqAction || "explain", filePath || selectedFilePath);
+      const nextAction = reqAction || "explain";
+      setAction(nextAction);
+      if (nextAction === "generate") {
+        setCodegenMode(reqMode || "modify");
+        setCodegenTargetInput(filePath || selectedFilePath || "");
+        if (autoSubmit && question) {
+          submitQuestion(
+            question,
+            "generate",
+            filePath || selectedFilePath,
+            reqMode || "modify",
+            filePath || selectedFilePath || ""
+          );
+        } else if (composerInputRef.current) {
+          composerInputRef.current.focus();
+        }
+      } else {
+        submitQuestion(question, nextAction, filePath || selectedFilePath);
+      }
       if (typeof onClearPendingPrompt === "function") {
         onClearPendingPrompt();
       }
@@ -324,7 +534,9 @@ export function AIAssistant({
     submitQuestion(
       lastFailedRequest.question,
       lastFailedRequest.action,
-      lastFailedRequest.selectedFile
+      lastFailedRequest.selectedFile,
+      lastFailedRequest.codegenMode,
+      lastFailedRequest.targetPath
     );
   };
 
@@ -422,15 +634,78 @@ export function AIAssistant({
           </span>
         </span>
         <span className="ai-context-meta">
-          {action === "overview"
-            ? "Prioritizing README.md, package.json, and entry points"
-            : selectedFilePath
-              ? action === "explain" || action === "review" || action === "refactor"
-                ? `Prioritizing ${selectedFilePath} for ${action}`
-                : `${selectedFilePath} only attached when referenced`
-              : "Searching analyzed repository tree"}
+          {action === "generate"
+            ? codegenMode === "modify"
+              ? effectiveTargetInputPath
+                ? `Proposing edits to ${effectiveTargetInputPath} (review only)`
+                : "Select or enter an existing file path to propose edits"
+              : "Generating new file proposal (review only)"
+            : action === "overview"
+              ? "Prioritizing README.md, package.json, and entry points"
+              : selectedFilePath
+                ? action === "explain" || action === "review" || action === "refactor"
+                  ? `Prioritizing ${selectedFilePath} for ${action}`
+                  : `${selectedFilePath} only attached when referenced`
+                : "Searching analyzed repository tree"}
         </span>
       </div>
+
+      {action === "generate" && (
+        <div className="codegen-controls-bar" role="region" aria-label="Code generation options">
+          <div className="codegen-controls-row">
+            <div className="codegen-mode-switch" role="group" aria-label="Code generation target mode">
+              <button
+                type="button"
+                className={`codegen-mode-btn ${codegenMode === "create" ? "is-active" : ""}`}
+                onClick={() => setCodegenMode("create")}
+              >
+                <FilePlus2 size={13} />
+                Create New File
+              </button>
+              <button
+                type="button"
+                className={`codegen-mode-btn ${codegenMode === "modify" ? "is-active" : ""}`}
+                onClick={() => setCodegenMode("modify")}
+              >
+                <FilePenLine size={13} />
+                Modify Existing File
+              </button>
+            </div>
+
+            <div className="codegen-path-field">
+              <input
+                type="text"
+                list="codegen-repo-paths"
+                value={effectiveTargetInputPath}
+                onChange={(e) => setCodegenTargetInput(e.target.value)}
+                placeholder={
+                  codegenMode === "create"
+                    ? "Optional relative file path (e.g. src/utils/logger.js)"
+                    : "Existing relative file path (e.g. src/App.jsx)"
+                }
+                aria-label="Target repository file path"
+              />
+              <datalist id="codegen-repo-paths">
+                {blobPaths.map((p) => (
+                  <option key={p} value={p} />
+                ))}
+              </datalist>
+            </div>
+          </div>
+
+          {codegenPathValidationError && (
+            <p className="codegen-inline-error" role="alert">
+              {codegenPathValidationError}
+            </p>
+          )}
+
+          <p className="codegen-safety-note">
+            <ShieldAlert size={13} />
+            Generated code is previewed with a before/after diff for manual review and never written,
+            executed, or committed to GitHub.
+          </p>
+        </div>
+      )}
 
       {health.checked && (!health.reachable || !health.providerConfigured) && (
         <div className="ai-config-banner" role="status">
@@ -528,10 +803,19 @@ export function AIAssistant({
                     <button
                       type="button"
                       className="ai-copy-answer-btn"
-                      onClick={() => handleCopyAnswer(msg.id, msg.content)}
+                      onClick={() =>
+                        handleCopyAnswer(
+                          msg.id,
+                          msg.codegenResult ? msg.codegenResult.proposed_code : msg.content
+                        )
+                      }
                     >
                       {copiedMsgId === msg.id ? <Check size={13} /> : <Copy size={13} />}
-                      {copiedMsgId === msg.id ? "Copied" : "Copy answer"}
+                      {copiedMsgId === msg.id
+                        ? "Copied"
+                        : msg.codegenResult
+                          ? "Copy code"
+                          : "Copy answer"}
                     </button>
                   )}
                 </div>
@@ -547,7 +831,11 @@ export function AIAssistant({
                       </div>
                     )}
 
-                    <MarkdownMessage content={msg.content} />
+                    {msg.codegenResult ? (
+                      <CodeGenerationPreview result={msg.codegenResult} onOpenFile={onOpenFile} />
+                    ) : (
+                      <MarkdownMessage content={msg.content} />
+                    )}
 
                     {msg.references && msg.references.length > 0 && (
                       <div className="ai-references-box">
@@ -658,6 +946,7 @@ export function AIAssistant({
       >
         <div className="ai-composer-input-wrap">
           <textarea
+            ref={composerInputRef}
             rows={2}
             maxLength={MAX_QUESTION_CHARS}
             value={inputValue}
@@ -668,8 +957,14 @@ export function AIAssistant({
                 submitQuestion(inputValue);
               }
             }}
-            placeholder="Ask about this repository's architecture, bugs, refactoring, or selected file... (Enter to send, Shift+Enter for new line)"
-            aria-label="Ask CODEVERSE AI"
+            placeholder={
+              action === "generate"
+                ? codegenMode === "modify"
+                  ? `Describe changes to propose for ${effectiveTargetInputPath || "the selected file"}... (Enter to generate, Shift+Enter for new line)`
+                  : "Describe the new file you want CODEVERSE AI to generate... (Enter to generate, Shift+Enter for new line)"
+                : "Ask about this repository's architecture, bugs, refactoring, or selected file... (Enter to send, Shift+Enter for new line)"
+            }
+            aria-label={action === "generate" ? "Describe code to generate" : "Ask CODEVERSE AI"}
             disabled={status === "loading"}
           />
           <span
@@ -683,14 +978,21 @@ export function AIAssistant({
         <button
           type="submit"
           className="btn-primary ai-send-btn"
-          disabled={!inputValue.trim() || status === "loading"}
+          disabled={
+            !inputValue.trim() ||
+            status === "loading" ||
+            Boolean(codegenPathValidationError) ||
+            (action === "generate" && codegenMode === "modify" && !effectiveTargetInputPath.trim())
+          }
         >
           {status === "loading" ? (
             <Loader2 size={15} className="spin-icon" />
+          ) : action === "generate" ? (
+            <Wand2 size={15} />
           ) : (
             <Send size={15} />
           )}
-          Send
+          {action === "generate" ? "Generate" : "Send"}
         </button>
       </form>
     </div>

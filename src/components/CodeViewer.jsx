@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Wand2,
   X,
 } from "lucide-react";
 import { FileIcon } from "./FileIcon";
@@ -45,6 +46,7 @@ export function CodeViewer({
   onClose,
   onRunDependencyAnalysis,
   onExplainWithAI,
+  onProposeEditWithAI,
 }) {
   const [reloadNonce, setReloadNonce] = useState(0);
   const requestKey = `${repo.owner}/${repo.name}@${repo.defaultBranch}:${filePath}#${reloadNonce}`;
@@ -556,6 +558,21 @@ export function CodeViewer({
                     Explain with AI
                   </button>
                 )}
+                {typeof onProposeEditWithAI === "function" &&
+                  fetchState.status === "success" &&
+                  !fetchState.data?.isEmpty && (
+                    <button
+                      type="button"
+                      className="btn-secondary viewer-explain-ai-btn"
+                      onClick={() => {
+                        onClose();
+                        onProposeEditWithAI(filePath);
+                      }}
+                    >
+                      <Wand2 size={14} />
+                      Propose Edit with AI
+                    </button>
+                  )}
               </div>
             </section>
 

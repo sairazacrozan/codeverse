@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 import json
 import logging
 import re
@@ -36,16 +37,22 @@ class AIProvider(ABC):
         user_prompt: str,
         history: list[dict],
         timeout_seconds: int,
+        response_parser: Callable[[str], dict] | None = None,
     ) -> dict:
-        """Send prompts to the configured AI provider and return parsed {answer, references}."""
+        """Send prompts to the configured AI provider and return parsed JSON output."""
 
 
-def _parse_structured_output(raw_text: str) -> dict:
+def _strip_json_fences(raw_text: str) -> str:
     cleaned = (raw_text or "").strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
         if len(lines) >= 3 and lines[-1].strip().startswith("```"):
             cleaned = "\n".join(lines[1:-1]).strip()
+    return cleaned
+
+
+def _parse_structured_output(raw_text: str) -> dict:
+    cleaned = _strip_json_fences(raw_text)
 
     try:
         parsed = json.loads(cleaned)
@@ -62,6 +69,35 @@ def _parse_structured_output(raw_text: str) -> dict:
         "answer": raw_text.strip() or "No response content returned by the AI provider.",
         "references": [],
     }
+
+
+def _parse_code_generation_output(raw_text: str) -> dict:
+    """Strictly parse JSON code-generation output; reject empty or malformed payloads."""
+    cleaned = _strip_json_fences(raw_text)
+    if not cleaned:
+        raise ProviderUpstreamError(
+            "AI provider returned an empty response for code generation.",
+            status_code=502,
+            code="PROVIDER_MALFORMED_RESPONSE",
+        )
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError as exc:
+        raise ProviderUpstreamError(
+            "AI provider returned malformed JSON for code generation.",
+            status_code=502,
+            code="PROVIDER_MALFORMED_RESPONSE",
+        ) from exc
+
+    if not isinstance(parsed, dict):
+        raise ProviderUpstreamError(
+            "AI provider response must be a JSON object.",
+            status_code=502,
+            code="PROVIDER_MALFORMED_RESPONSE",
+        )
+
+    return parsed
 
 
 def _sanitize_diagnostic_text(text: str, max_length: int = 300) -> str:
@@ -223,7 +259,15 @@ class OpenAIProvider(AIProvider):
             else "https://api.openai.com/v1/chat/completions"
         )
 
-    async def generate(self, *, system_prompt, user_prompt, history, timeout_seconds):
+    async def generate(
+        self,
+        *,
+        system_prompt,
+        user_prompt,
+        history,
+        timeout_seconds,
+        response_parser=None,
+    ):
         messages = [{"role": "system", "content": system_prompt}]
         for turn in history[-8:]:
             messages.append({"role": turn["role"], "content": turn["content"]})
@@ -275,7 +319,8 @@ class OpenAIProvider(AIProvider):
             .get("message", {})
             .get("content", "")
         )
-        return _parse_structured_output(content)
+        parser = response_parser or _parse_structured_output
+        return parser(content)
 
 
 class GeminiProvider(AIProvider):
@@ -283,7 +328,15 @@ class GeminiProvider(AIProvider):
         self.api_key = api_key
         self.model = model
 
-    async def generate(self, *, system_prompt, user_prompt, history, timeout_seconds):
+    async def generate(
+        self,
+        *,
+        system_prompt,
+        user_prompt,
+        history,
+        timeout_seconds,
+        response_parser=None,
+    ):
         endpoint = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         )
@@ -342,7 +395,8 @@ class GeminiProvider(AIProvider):
             .get("parts", [])
         )
         text = "".join(part.get("text", "") for part in parts if isinstance(part, dict))
-        return _parse_structured_output(text)
+        parser = response_parser or _parse_structured_output
+        return parser(text)
 
 
 class AnthropicProvider(AIProvider):
@@ -350,7 +404,15 @@ class AnthropicProvider(AIProvider):
         self.api_key = api_key
         self.model = model
 
-    async def generate(self, *, system_prompt, user_prompt, history, timeout_seconds):
+    async def generate(
+        self,
+        *,
+        system_prompt,
+        user_prompt,
+        history,
+        timeout_seconds,
+        response_parser=None,
+    ):
         messages = []
         for turn in history[-8:]:
             messages.append({"role": turn["role"], "content": turn["content"]})
@@ -409,7 +471,8 @@ class AnthropicProvider(AIProvider):
             for block in content_blocks
             if isinstance(block, dict) and block.get("type") == "text"
         )
-        return _parse_structured_output(text)
+        parser = response_parser or _parse_structured_output
+        return parser(text)
 
 
 def create_provider(settings: Settings) -> AIProvider:

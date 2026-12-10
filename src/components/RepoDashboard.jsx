@@ -214,6 +214,23 @@ export function RepoDashboard({
     }
   };
 
+  const handleProposeEditWithAI = (filePath) => {
+    if (!filePath) return;
+    setAiFocusFilePath(filePath);
+    setWorkspaceViewMode("ai");
+    setPendingAiRequest({
+      id: `${Date.now()}-edit-${filePath}`,
+      action: "generate",
+      mode: "modify",
+      filePath,
+      autoSubmit: false,
+    });
+    const el = document.getElementById("architecture-workspace");
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
   useEffect(() => {
     return () => {
       if (depAbortRef.current) {
@@ -641,6 +658,7 @@ export function RepoDashboard({
                     onClose={() => setViewerFile(null)}
                     onRunDependencyAnalysis={handleRunDependencyAnalysis}
                     onExplainWithAI={handleExplainWithAI}
+                    onProposeEditWithAI={handleProposeEditWithAI}
                   />
                 </ErrorBoundary>
               )}

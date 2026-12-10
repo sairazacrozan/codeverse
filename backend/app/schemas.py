@@ -8,6 +8,45 @@ BRANCH_RE = re.compile(r"^[a-zA-Z0-9._/\-]+$")
 
 MAX_CONTEXT_FILES = 12
 MAX_TOTAL_CONTEXT_CHARS = 70_000
+MAX_TARGET_CODE_CHARS = 50_000
+
+
+def validate_repo_relative_path(value: str) -> str:
+    """Strictly validate a repository-relative POSIX path without traversal or OS-specific prefixes."""
+    if not isinstance(value, str):
+        raise ValueError("Repository file path must be a string.")
+    if not value or len(value) > 500:
+        raise ValueError("Repository file path must be between 1 and 500 characters.")
+    if value != value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("Invalid control or surrounding whitespace characters in file path.")
+    if "\\" in value or value.startswith("/") or value.endswith("/"):
+        raise ValueError("Invalid repository file path: must be a relative POSIX path.")
+    if re.match(r"^[A-Za-z]:", value):
+        raise ValueError("Invalid repository file path: drive prefixes are not allowed.")
+
+    segments = value.split("/")
+    if any(seg in {"", ".", ".."} for seg in segments):
+        raise ValueError("Invalid repository file path: path traversal or empty segments are not allowed.")
+    return value
+
+
+_EXPLICIT_TARGET_PATH_RE = re.compile(
+    r"(?i)(?:\b(?:target(?:\s+file)?(?:\s+path)?|file(?:\s+path)?)\s*[:=]\s*|\b(?:create|generate|add|write|make|update|modify|edit)\s+(?:a\s+|the\s+)?(?:new\s+)?(?:file|component|module|utility|hook|service|script|page)?\s*(?:at|named|called|in|path|:)?\s*)[`'\"]?([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)[`'\"]?"
+)
+
+
+def extract_explicit_target_file_path(prompt: str) -> Optional[str]:
+    """Extract an explicit repository-relative path (e.g. src/components/Button.jsx) from natural language."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    match = _EXPLICIT_TARGET_PATH_RE.search(prompt)
+    if not match:
+        return None
+    candidate = match.group(1).strip()
+    try:
+        return validate_repo_relative_path(candidate)
+    except ValueError:
+        return None
 
 
 class RepositoryInfo(BaseModel):
@@ -50,9 +89,7 @@ class ContextFile(BaseModel):
     @field_validator("path")
     @classmethod
     def validate_path(cls, value: str) -> str:
-        if value.startswith("/") or ".." in value.split("/"):
-            raise ValueError("Invalid repository file path.")
-        return value
+        return validate_repo_relative_path(value)
 
     @model_validator(mode="after")
     def validate_line_order(self) -> "ContextFile":
@@ -117,3 +154,60 @@ class AssistantResponse(BaseModel):
     provider: str
     model: str
     retrieved_files: list[str]
+
+
+class CodeGenerationRequest(BaseModel):
+    repository: RepositoryInfo
+    mode: Literal["create", "modify"]
+    prompt: str = Field(..., min_length=1, max_length=2000)
+    target_file_path: Optional[str] = Field(default=None, max_length=500)
+    original_code: Optional[str] = Field(default=None, max_length=MAX_TARGET_CODE_CHARS)
+    context_files: list[ContextFile] = Field(default_factory=list, max_length=MAX_CONTEXT_FILES)
+    dependency_summary: Optional[DependencySummary] = None
+
+    @field_validator("prompt")
+    @classmethod
+    def validate_prompt_not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Code generation prompt cannot be empty.")
+        return stripped
+
+    @field_validator("target_file_path")
+    @classmethod
+    def validate_target_file_path(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed:
+            return None
+        return validate_repo_relative_path(trimmed)
+
+    @model_validator(mode="after")
+    def validate_mode_and_context_budget(self) -> "CodeGenerationRequest":
+        if self.mode == "modify":
+            if not self.target_file_path:
+                raise ValueError("target_file_path is required when mode is 'modify'.")
+            if self.original_code is None or not self.original_code.strip():
+                raise ValueError("original_code is required and cannot be empty when mode is 'modify'.")
+
+        total_chars = sum(len(f.content) for f in self.context_files)
+        if total_chars > MAX_TOTAL_CONTEXT_CHARS:
+            raise ValueError(
+                f"Total retrieved context size ({total_chars} chars) exceeds the {MAX_TOTAL_CONTEXT_CHARS} character limit."
+            )
+        return self
+
+
+class CodeGenerationResponse(BaseModel):
+    mode: Literal["create", "modify"]
+    file_path: str
+    original_code: str
+    proposed_code: str
+    explanation: str
+    references: list[SourceReference]
+    provider: str
+    model: str
+    retrieved_files: list[str]
+    review_only: bool = True
+    applied: bool = False

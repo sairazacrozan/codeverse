@@ -2,15 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   AssistantServiceError,
+  extractExplicitTargetPathFromPrompt,
+  getRepoPathValidationError,
   MAX_CONTEXT_REASON_CHARS,
   MAX_HISTORY_TURN_CHARS,
   MAX_PRIMARY_LANGUAGE_CHARS,
   MAX_QUESTION_CHARS,
   MAX_REPO_DESCRIPTION_CHARS,
+  MAX_TARGET_CODE_CHARS,
   parseBackendErrorResponse,
   prepareHistoryForRequest,
+  requestCodeGeneration,
   sendAssistantRequest,
 } from "./aiAssistantService.js";
+import { computeLineDiff } from "../utils/codeDiff.js";
 import {
   detectCodeverseMetaQuestion,
   retrieveRepositoryContext,
@@ -309,6 +314,179 @@ test("purpose question in default qa mode retrieves README.md and package.json w
     assert.ok(retrievedPaths.includes("package.json"));
     assert.equal(retrievedPaths[0], "README.md");
     assert.equal(retrievedPaths[1], "package.json");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("requestCodeGeneration validates paths, rejects oversized files, and returns review-only proposals", async () => {
+  for (const badPath of ["../evil.ts", "/etc/passwd", "src\\bad.ts", "C:\\x.ts", "src//a.ts"]) {
+    assert.ok(getRepoPathValidationError(badPath));
+    await assert.rejects(
+      () =>
+        requestCodeGeneration({
+          repository: ZUSTAND_REPO,
+          mode: "create",
+          prompt: "Create helper file",
+          targetFilePath: badPath,
+        }),
+      (err) => err instanceof AssistantServiceError && err.code === "INVALID_FILE_PATH"
+    );
+  }
+
+  await assert.rejects(
+    () =>
+      requestCodeGeneration({
+        repository: ZUSTAND_REPO,
+        mode: "modify",
+        prompt: "Update file",
+        targetFilePath: "src/vanilla.ts",
+        originalCode: "a".repeat(MAX_TARGET_CODE_CHARS + 1),
+      }),
+    (err) => err instanceof AssistantServiceError && err.code === "OVERSIZED_TARGET_FILE"
+  );
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        mode: "modify",
+        file_path: "src/vanilla.ts",
+        original_code: "export const a = 1;\n",
+        proposed_code: "export const a = 2;\n",
+        explanation: "Updates constant value.",
+        references: [],
+        provider: "gemini",
+        model: "gemini-2.5-flash",
+        retrieved_files: [],
+        review_only: true,
+        applied: false,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+
+  try {
+    const res = await requestCodeGeneration({
+      repository: ZUSTAND_REPO,
+      mode: "modify",
+      prompt: "Change a to 2",
+      targetFilePath: "src/vanilla.ts",
+      originalCode: "export const a = 1;\n",
+    });
+    assert.equal(res.review_only, true);
+    assert.equal(res.applied, false);
+    assert.equal(res.file_path, "src/vanilla.ts");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("requestCodeGeneration rejects unexpected response paths or provider errors", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        mode: "create",
+        file_path: "src/unexpected.ts",
+        original_code: "",
+        proposed_code: "export const x = 1;\n",
+        explanation: "Wrong file path",
+        references: [],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+
+  try {
+    await assert.rejects(
+      () =>
+        requestCodeGeneration({
+          repository: ZUSTAND_REPO,
+          mode: "create",
+          prompt: "Create logger",
+          targetFilePath: "src/middleware/logger.ts",
+        }),
+      (err) => err instanceof AssistantServiceError && err.code === "PROVIDER_INVALID_OUTPUT"
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("computeLineDiff produces readable added, removed, and unchanged lines", () => {
+  const diff = computeLineDiff(
+    "const a = 1;\nconst b = 2;\nconst c = 3;\n",
+    "const a = 1;\nconst b = 20;\nconst c = 3;\nconst d = 4;\n"
+  );
+  assert.equal(diff.stats.unchanged, 2);
+  assert.equal(diff.stats.removed, 1);
+  assert.equal(diff.stats.added, 2);
+  assert.ok(diff.lines.some((l) => l.type === "removed" && l.text === "const b = 2;"));
+  assert.ok(diff.lines.some((l) => l.type === "added" && l.text === "const b = 20;"));
+  assert.ok(diff.lines.some((l) => l.type === "added" && l.text === "const d = 4;"));
+});
+
+test("rejects examples/demo prefix mismatch for src/components/Button.jsx and preserves explicit examples paths", async () => {
+  assert.equal(
+    extractExplicitTargetPathFromPrompt("Create src/components/Button.jsx with props"),
+    "src/components/Button.jsx"
+  );
+  assert.equal(
+    extractExplicitTargetPathFromPrompt("Create examples/demo/src/components/Button.jsx"),
+    "examples/demo/src/components/Button.jsx"
+  );
+
+  let lastSentBody = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    lastSentBody = JSON.parse(init.body);
+    return new Response(
+      JSON.stringify({
+        mode: "create",
+        file_path: "examples/demo/src/components/Button.jsx",
+        original_code: "",
+        proposed_code: "export function Button() { return null; }\n",
+        explanation: "Button component.",
+        references: [],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  try {
+    // Rejects when src/components/Button.jsx was requested via targetFilePath
+    await assert.rejects(
+      () =>
+        requestCodeGeneration({
+          repository: ZUSTAND_REPO,
+          mode: "create",
+          prompt: "Create a button component.",
+          targetFilePath: "src/components/Button.jsx",
+        }),
+      (err) => err instanceof AssistantServiceError && err.code === "PROVIDER_INVALID_OUTPUT"
+    );
+    assert.equal(lastSentBody.target_file_path, "src/components/Button.jsx");
+
+    // Rejects when src/components/Button.jsx was specified only inside prompt text
+    await assert.rejects(
+      () =>
+        requestCodeGeneration({
+          repository: ZUSTAND_REPO,
+          mode: "create",
+          prompt: "Create src/components/Button.jsx with primary variant.",
+          targetFilePath: null,
+        }),
+      (err) => err instanceof AssistantServiceError && err.code === "PROVIDER_INVALID_OUTPUT"
+    );
+    assert.equal(lastSentBody.target_file_path, "src/components/Button.jsx");
+
+    // Preserves examples/demo/src/components/Button.jsx when explicitly requested
+    const okResult = await requestCodeGeneration({
+      repository: ZUSTAND_REPO,
+      mode: "create",
+      prompt: "Create demo button component.",
+      targetFilePath: "examples/demo/src/components/Button.jsx",
+    });
+    assert.equal(okResult.file_path, "examples/demo/src/components/Button.jsx");
   } finally {
     globalThis.fetch = originalFetch;
   }

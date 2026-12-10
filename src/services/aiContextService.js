@@ -240,6 +240,11 @@ export function selectContextCandidates({
     qLower.includes("network") ||
     qLower.includes("endpoint");
   const asksAboutTests = qLower.includes("test") || qLower.includes("spec");
+  const asksAboutExamples =
+    qLower.includes("example") ||
+    qLower.includes("demo") ||
+    (selectedFile || "").toLowerCase().includes("examples/") ||
+    (selectedFile || "").toLowerCase().includes("demo/");
   const asksAboutDependencies =
     /\b(dependenc|imports?|exports?|connect|connected|graph|architecture|structure|modules?)\b/i.test(
       question
@@ -391,6 +396,17 @@ export function selectContextCandidates({
         pathLower.includes("__tests__"))
     ) {
       structuralScore -= 80;
+    }
+
+    if (
+      !asksAboutExamples &&
+      (pathLower.startsWith("examples/") ||
+        pathLower.startsWith("example/") ||
+        pathLower.startsWith("demo/") ||
+        pathLower.includes("/examples/") ||
+        pathLower.includes("/demo/"))
+    ) {
+      structuralScore -= 60;
     }
 
     const totalScore = overviewScore + selectedScore + keywordScore + structuralScore;

@@ -4,7 +4,6 @@
 
 TrackrJob is a modern job application management platform designed to help students, job seekers, and professionals organize, track, and manage their career opportunities in one place.
 
-🔗 **Live Demo:** [TrackrJob](https://trackr-job.vercel.app/)
 
 ## ✨ Features
 
